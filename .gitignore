@@ -1,0 +1,15 @@
+.gradle/
+.kotlin/
+.idea/
+*.iml
+**/build/
+local.properties
+signing/
+*.jks
+*.keystore
+*.p12
+artifacts/
+revert*/
+__pycache__/
+*.pyc
+.DS_Store

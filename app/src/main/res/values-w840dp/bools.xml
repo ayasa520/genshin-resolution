@@ -1,0 +1,3 @@
+<resources>
+    <bool name="is_wide_layout">true</bool>
+</resources>

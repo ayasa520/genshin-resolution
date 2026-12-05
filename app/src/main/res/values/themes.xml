@@ -1,0 +1,47 @@
+<resources>
+    <style name="Theme.GenshinResolution" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/gr_primary</item>
+        <item name="colorOnPrimary">@color/gr_on_primary</item>
+        <item name="colorPrimaryContainer">@color/gr_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/gr_on_primary_container</item>
+        <item name="colorSecondary">@color/gr_secondary</item>
+        <item name="colorOnSecondary">@color/gr_on_secondary</item>
+        <item name="colorSecondaryContainer">@color/gr_secondary_container</item>
+        <item name="colorOnSecondaryContainer">@color/gr_on_secondary_container</item>
+        <item name="colorTertiary">@color/gr_tertiary</item>
+        <item name="colorOnTertiary">@color/gr_on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/gr_tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/gr_on_tertiary_container</item>
+        <item name="colorError">@color/gr_error</item>
+        <item name="colorOnError">@color/gr_on_error</item>
+        <item name="colorErrorContainer">@color/gr_error_container</item>
+        <item name="colorOnErrorContainer">@color/gr_on_error_container</item>
+        <item name="android:colorBackground">@color/gr_surface</item>
+        <item name="colorSurface">@color/gr_surface</item>
+        <item name="colorOnSurface">@color/gr_on_surface</item>
+        <item name="colorOnSurfaceVariant">@color/gr_on_surface_variant</item>
+        <item name="colorOutline">@color/gr_outline</item>
+        <item name="colorOutlineVariant">@color/gr_outline_variant</item>
+        <item name="colorSurfaceContainerLowest">@color/gr_surface_container_lowest</item>
+        <item name="colorSurfaceContainerLow">@color/gr_surface_container_low</item>
+        <item name="colorSurfaceContainer">@color/gr_surface_container</item>
+        <item name="colorSurfaceContainerHigh">@color/gr_surface_container_high</item>
+        <item name="colorSurfaceContainerHighest">@color/gr_surface_container_highest</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+
+    <style name="Widget.GenshinResolution.Card" parent="Widget.Material3.CardView.Filled">
+        <item name="cardBackgroundColor">?attr/colorSurfaceContainerLow</item>
+        <item name="cardCornerRadius">24dp</item>
+        <item name="cardElevation">0dp</item>
+        <item name="strokeWidth">0dp</item>
+    </style>
+
+    <style name="Widget.GenshinResolution.TextInput" parent="Widget.Material3.TextInputLayout.OutlinedBox">
+        <item name="boxCornerRadiusTopStart">14dp</item>
+        <item name="boxCornerRadiusTopEnd">14dp</item>
+        <item name="boxCornerRadiusBottomStart">14dp</item>
+        <item name="boxCornerRadiusBottomEnd">14dp</item>
+        <item name="suffixText">@string/unit_px</item>
+    </style>
+</resources>

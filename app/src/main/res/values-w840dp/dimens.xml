@@ -1,0 +1,4 @@
+<resources>
+    <dimen name="content_max_width">980dp</dimen>
+    <dimen name="content_padding_horizontal">24dp</dimen>
+</resources>
