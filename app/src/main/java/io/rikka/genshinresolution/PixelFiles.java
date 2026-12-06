@@ -87,60 +87,65 @@ final class PixelFiles {
         Os.setxattr(target.getPath(), "security.selinux", context, 0);
     }
 
-    State run(String action, int width, int height, ParcelFileDescriptor backupFd) throws Exception {
+    State run(String action, int width, int height, ParcelFileDescriptor backupFd, boolean lockBackup) throws Exception {
         FileDescriptor fd = backupFd.getFileDescriptor();
+        if (!lockBackup) return runLocked(action, width, height, fd);
         try (ParcelFileDescriptor.AutoCloseOutputStream stream =
                      new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(fd));
-             FileLock lock = stream.getChannel().lock()) {
-            // Recover a shell service interrupted between retaining the game inode and installing its copy.
-            if (!asset.exists() && retained.isFile()) Os.rename(retained.getPath(), asset.getPath());
-            if (!asset.isFile()) throw new IOException("未找到支持的 7.2 游戏资源，请确认已下载游戏数据");
-            PerfTable72.Profile profile = PerfTable72.Profile.forArchive(asset.length());
-            long stamp = asset.lastModified();
-            byte[] before = packet(asset, profile);
-            PerfTable72 table = new PerfTable72(profile, before);
-            byte[] backup = PixelBackup.read(fd, before);
-            File reference = shell ? asset : referenceForAccess();
-            boolean repair = !reference.equals(asset);
-            if (action.equals("status")) return new State(table, backup != null, false, repair);
-            if (action.equals("repairAccess")) {
-                if (repair) commit(profile, before, before, stamp, reference, false);
-                return new State(table, backup != null, repair, false);
-            }
-            boolean restore = action.equals("restore");
-            boolean defaults = action.equals("defaults");
-            boolean resetting = restore || defaults;
-            if (!resetting && !action.equals("apply")) throw new IOException("未知的文件操作");
-            if (backup != null && !table.matchesOutsideTable(new PerfTable72(profile, backup)))
-                throw new IOException("游戏资源已变化，与备份不属于同一份配置");
-            if (restore && backup == null) throw new IOException("还没有可恢复的修改");
-            byte[] after;
-            if (restore) {
-                after = backup;
-            } else if (defaults) {
-                after = backup != null && new PerfTable72(profile, backup).isDefault()
-                        ? backup : table.defaults(loadLayout(profile.defaultLayout()));
-            } else {
-                after = table.resize(width, height, loadLayout(profile.resizeLayout()));
-            }
-            boolean changed = !Arrays.equals(before, after);
-            if (changed || repair || resetting && retained.exists()) {
-                boolean firstEdit = !resetting && changed && backup == null;
-                if (firstEdit) {
-                    PixelBackup.store(fd, before);
-                    backup = before;
-                }
-                try {
-                    commit(profile, before, after, stamp, reference, resetting);
-                } catch (IOException | ErrnoException e) {
-                    if (firstEdit && asset.exists() && Arrays.equals(packet(asset, profile), before))
-                        PixelBackup.store(fd, new byte[0]);
-                    throw e;
-                }
-            }
-            if (resetting) PixelBackup.store(fd, new byte[0]);
-            return new State(new PerfTable72(profile, after), !resetting && backup != null, changed, false);
+             FileLock ignored = stream.getChannel().lock()) {
+            return runLocked(action, width, height, fd);
         }
+    }
+
+    private State runLocked(String action, int width, int height, FileDescriptor fd) throws Exception {
+        // Recover a shell service interrupted between retaining the game inode and installing its copy.
+        if (!asset.exists() && retained.isFile()) Os.rename(retained.getPath(), asset.getPath());
+        if (!asset.isFile()) throw new IOException("未找到支持的 7.2 游戏资源，请确认已下载游戏数据");
+        PerfTable72.Profile profile = PerfTable72.Profile.forArchive(asset.length());
+        long stamp = asset.lastModified();
+        byte[] before = packet(asset, profile);
+        PerfTable72 table = new PerfTable72(profile, before);
+        byte[] backup = PixelBackup.read(fd, before);
+        File reference = shell ? asset : referenceForAccess();
+        boolean repair = !reference.equals(asset);
+        if (action.equals("status")) return new State(table, backup != null, false, repair);
+        if (action.equals("repairAccess")) {
+            if (repair) commit(profile, before, before, stamp, reference, false);
+            return new State(table, backup != null, repair, false);
+        }
+        boolean restore = action.equals("restore");
+        boolean defaults = action.equals("defaults");
+        boolean resetting = restore || defaults;
+        if (!resetting && !action.equals("apply")) throw new IOException("未知的文件操作");
+        if (backup != null && !table.matchesOutsideTable(new PerfTable72(profile, backup)))
+            throw new IOException("游戏资源已变化，与备份不属于同一份配置");
+        if (restore && backup == null) throw new IOException("还没有可恢复的修改");
+        byte[] after;
+        if (restore) {
+            after = backup;
+        } else if (defaults) {
+            after = backup != null && new PerfTable72(profile, backup).isDefault()
+                    ? backup : table.defaults(loadLayout(profile.defaultLayout()));
+        } else {
+            after = table.resize(width, height, loadLayout(profile.resizeLayout()));
+        }
+        boolean changed = !Arrays.equals(before, after);
+        if (changed || repair || resetting && retained.exists()) {
+            boolean firstEdit = !resetting && changed && backup == null;
+            if (firstEdit) {
+                PixelBackup.store(fd, before);
+                backup = before;
+            }
+            try {
+                commit(profile, before, after, stamp, reference, resetting);
+            } catch (IOException | ErrnoException e) {
+                if (firstEdit && asset.exists() && Arrays.equals(packet(asset, profile), before))
+                    PixelBackup.store(fd, new byte[0]);
+                throw e;
+            }
+        }
+        if (resetting) PixelBackup.store(fd, new byte[0]);
+        return new State(new PerfTable72(profile, after), !resetting && backup != null, changed, false);
     }
 
     private void move(File from, File to) throws IOException {
@@ -182,12 +187,20 @@ final class PixelFiles {
             if (shell) {
                 StructStat attributes = Os.stat(access.getPath());
                 int mode = attributes.st_mode & 0777;
-                if (Os.stat(temp.getPath()).st_uid != gameUid) {
+                StructStat tempAttributes = Os.stat(temp.getPath());
+                boolean sameOwner = tempAttributes.st_uid == gameUid;
+                if (!sameOwner) {
                     // Android/data/<game> is scoped to the game. Preserve its read/write access
                     // to a shell-owned copy until the original inode is restored.
                     mode |= (mode >> 6) & 6;
                 }
-                Os.chmod(temp.getPath(), mode);
+                if ((tempAttributes.st_mode & 0777) != mode) {
+                    try {
+                        Os.chmod(temp.getPath(), mode);
+                    } catch (ErrnoException e) {
+                        if (!sameOwner || (e.errno != OsConstants.EPERM && e.errno != OsConstants.EOPNOTSUPP)) throw e;
+                    }
+                }
             } else {
                 copyAccess(access, temp);
             }

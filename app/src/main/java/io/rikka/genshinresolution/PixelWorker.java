@@ -45,12 +45,14 @@ public final class PixelWorker {
             result.put("outputBudget", OutputBudget72.run(pkg, user, outputAction ? action : "status", width, height));
         } catch (Exception e) {
             if (outputAction) throw e;
+            android.util.Log.w("GenshinFileService", "outputBudget", e);
             result.put("budgetError", String.valueOf(e.getMessage()));
         }
         try {
             readScene(pkg, user, outputAction ? "status" : action, width, height, gameUid, backup, result);
         } catch (Exception e) {
             if (!action.equals("status") && !outputAction) throw e;
+            android.util.Log.w("GenshinFileService", "readScene", e);
             result.put("sceneError", String.valueOf(e.getMessage()));
         }
         return result;
@@ -76,9 +78,10 @@ public final class PixelWorker {
                 if (new File(candidate, PerfTable72.PATH).isFile()) { media = candidate; break; }
             }
         }
-        try (ParcelFileDescriptor fd = suppliedBackup == null ? PixelBackup.open(home, pkg)
+        boolean lockBackup = suppliedBackup == null;
+        try (ParcelFileDescriptor fd = lockBackup ? PixelBackup.open(home, pkg)
                 : ParcelFileDescriptor.dup(suppliedBackup.getFileDescriptor())) {
-            PixelFiles.State state = new PixelFiles(media, gameUid).run(action, width, height, fd);
+            PixelFiles.State state = new PixelFiles(media, gameUid).run(action, width, height, fd, lockBackup);
             result.put("sizes", new JSONArray(state.sizes)).put("default", state.isDefault)
                     .put("restore", state.canRestore).put("changed", state.changed)
                     .put("legacy", legacy).put("repairAccess", state.repairAccess)

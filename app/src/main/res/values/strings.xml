@@ -20,7 +20,7 @@
     <string name="status_install_hint">安装原神并下载资源后读取</string>
     <string name="status_restart_hint">重启原神后重新读取</string>
     <string name="action_read">读取</string>
-    <string name="grade_auto">渲染精度 · 自动</string>
+    <string name="grade_auto">渲染精度 · 随整体画质</string>
     <string name="grade_level">渲染精度 · 第 %1$d 档</string>
 
     <string name="scene_title">3D 渲染分辨率</string>
