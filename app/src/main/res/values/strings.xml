@@ -58,7 +58,9 @@
 
     <string name="err_int_range">请输入 1 至 %1$d 之间的整数</string>
     <string name="err_pixel_overflow">像素总数须小于 2147483648</string>
-    <string name="err_root_denied">Root 授权被拒绝，请授权后重试</string>
+    <string name="err_root_denied">未获得 Root 授权：请在 Root 管理器中授权（KernelSU / FinaSU 等请保持开启 SuCompat，授权后彻底重启本应用）</string>
+    <string name="err_root_exec_failed">Root 命令执行失败：%1$s</string>
+    <string name="err_root_no_output">Root 进程异常退出，未返回结果</string>
     <string name="err_shizuku_not_running">请先启动 Shizuku 服务</string>
     <string name="err_shizuku_old">请更新 Shizuku 后重试</string>
     <string name="err_shizuku_denied">未获得 Shizuku 授权</string>

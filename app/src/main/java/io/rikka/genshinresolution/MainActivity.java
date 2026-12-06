@@ -34,13 +34,18 @@ import com.google.android.material.textfield.TextInputLayout;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import rikka.shizuku.Shizuku;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 public final class MainActivity extends AppCompatActivity {
     private static final int REQUEST_SHIZUKU = 81;
     private static final String SUPPORTED_VERSION = "7.2.0";
+    private static final String ROOT_STARTED = "GENSHIN_ROOT_OK";
 
     private final List<String> games = new ArrayList<>();
     private final List<String> labels = new ArrayList<>();
@@ -596,10 +601,9 @@ public final class MainActivity extends AppCompatActivity {
                         noticeSceneReadonly.setVisibility(View.GONE);
                         updateBackbufferRootNotice(false);
                     }
-                    String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                    String msg = !shizuku && reason.contains("Permission denied")
-                            ? getString(R.string.err_root_denied)
-                            : reason;
+                    String msg = e.getMessage() == null || e.getMessage().isEmpty()
+                            ? e.getClass().getSimpleName()
+                            : e.getMessage();
                     showSnackbar(msg, Snackbar.LENGTH_LONG);
                     updateControls();
                 });
@@ -611,16 +615,80 @@ public final class MainActivity extends AppCompatActivity {
         String apk = getApplicationInfo().sourceDir.replace("'", "'\\''");
         String args = " " + w + " " + h;
         // Some root managers inherit Android's per-app data mounts.
-        String command = "export CLASSPATH='" + apk + "'; set --; "
+        String command = "echo " + ROOT_STARTED + "; export CLASSPATH='" + apk + "'; set --; "
                 + "if [ ! -d /data/user/" + user + "/" + pkg + " ] && [ -x /system/bin/nsenter ]; "
                 + "then set -- /system/bin/nsenter -t 1 -m --; fi; "
                 + "exec \"$@\" /system/bin/app_process /system/bin "
                 + PixelWorker.class.getName() + " " + pkg + " " + user + " " + action + args;
-        String reply = GradeWorker.command("su", "-c", command);
-        for (String line : reply.split("\\R")) {
-            if (line.startsWith(PixelWorker.PREFIX)) return new JSONObject(line.substring(PixelWorker.PREFIX.length()));
+        Process proc = startSu(command);
+        StringBuilder output = new StringBuilder();
+        try (BufferedReader lines = new BufferedReader(
+                new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = lines.readLine()) != null) output.append(line).append('\n');
         }
-        throw new IOException(getString(R.string.err_root_denied));
+        int code = proc.waitFor();
+        boolean rootStarted = false;
+        StringBuilder detail = new StringBuilder();
+        for (String line : output.toString().split("\\R")) {
+            if (line.equals(ROOT_STARTED)) {
+                rootStarted = true;
+                continue;
+            }
+            if (code == 0 && line.startsWith(PixelWorker.PREFIX)) {
+                return new JSONObject(line.substring(PixelWorker.PREFIX.length()));
+            }
+            if (!line.isEmpty()) {
+                if (detail.length() > 0) detail.append('\n');
+                detail.append(line);
+            }
+        }
+        String info = detail.toString().trim();
+        if (!rootStarted) {
+            if (info.isEmpty() || isRootDeniedText(info)) {
+                throw new IOException(getString(R.string.err_root_denied));
+            }
+            throw new IOException(getString(R.string.err_root_exec_failed, info));
+        }
+        if (!info.isEmpty()) throw new IOException(getString(R.string.err_root_exec_failed, info));
+        throw new IOException(getString(R.string.err_root_no_output));
+    }
+
+    private Process startSu(String command) throws IOException {
+        IOException firstError = null;
+        IOException lastError = null;
+        for (String binary : new String[]{"su", "/system/bin/su"}) {
+            try {
+                return new ProcessBuilder(binary, "-c", command).redirectErrorStream(true).start();
+            } catch (IOException e) {
+                if (firstError == null) firstError = e;
+                lastError = e;
+            }
+        }
+        if (isSuUnavailable(firstError) || isSuUnavailable(lastError)) {
+            throw new IOException(getString(R.string.err_root_denied), firstError);
+        }
+        throw firstError;
+    }
+
+    private static boolean isSuUnavailable(Throwable error) {
+        for (Throwable cur = error; cur != null; cur = cur.getCause()) {
+            String msg = cur.getMessage();
+            if (msg != null && (msg.contains("Permission denied")
+                    || msg.contains("No such file or directory")
+                    || msg.contains("error=13")
+                    || msg.contains("error=2"))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isRootDeniedText(String text) {
+        String lower = text.toLowerCase(Locale.ROOT);
+        return lower.contains("permission denied")
+                || lower.contains("not allowed")
+                || lower.contains("denied");
     }
 
     private void showResult(String action, JSONObject result) {
