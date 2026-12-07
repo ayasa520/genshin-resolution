@@ -1,10 +1,12 @@
 package io.rikka.genshinresolution;
 
 import android.system.ErrnoException;
+import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
 import java.nio.file.AccessDeniedException;
@@ -14,8 +16,6 @@ import org.json.JSONObject;
 
 /** Backbuffer dimensions in the 7.2.0 ARM64 players (Global, Official CN, and Bilibili). */
 final class OutputBudget72 {
-    static final String INCREMENTAL_INSTALL_MESSAGE = "原神使用了增量安装。请用完整安装包覆盖安装后再修改输出分辨率。";
-
     private static final int IMMEDIATE = 0xffff << 5;
     private record Size(int width, int height) {
         String pixels() { return width + " × " + height + " px"; }
@@ -116,13 +116,14 @@ final class OutputBudget72 {
     }
 
     private record Settings(Size standard, Size tablet, Size resolutionOld, Size newArguments, Size oldArguments) {
-        JSONObject state(Profile profile, boolean changed) throws Exception {
+        JSONObject state(Profile profile, boolean changed, boolean incremental) throws Exception {
             return new JSONObject().put("width", tablet.width).put("height", tablet.height)
                     .put("standardWidth", standard.width).put("standardHeight", standard.height)
                     .put("resolutionOldWidth", resolutionOld.width).put("resolutionOldHeight", resolutionOld.height)
                     .put("newArguments", newArguments == null ? "由游戏传入" : newArguments.pixels())
                     .put("oldArguments", oldArguments == null ? "由游戏传入" : oldArguments.pixels())
-                    .put("default", equals(profile.defaults())).put("changed", changed);
+                    .put("default", equals(profile.defaults())).put("changed", changed)
+                    .put("incremental", incremental);
         }
     }
 
@@ -156,6 +157,83 @@ final class OutputBudget72 {
                 && (e.errno == OsConstants.EACCES || e.errno == OsConstants.EPERM);
     }
 
+    private static Settings target(Profile profile, boolean apply, int width, int height) {
+        if (!apply) return profile.defaults();
+        Size size = new Size(width, height);
+        return new Settings(size, size, size, size, size);
+    }
+
+    private static void patch(File library, File temp, Reading before, Settings next) throws Exception {
+        try (InputStream source = Files.newInputStream(library.toPath())) {
+            Files.copy(source, temp.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+        Profile profile = before.profile;
+        Reading copied = read(temp);
+        if (copied.profile != profile || !before.settings.equals(copied.settings))
+            throw new IOException("程序文件已更新，请重新读取");
+        try (RandomAccessFile output = new RandomAccessFile(temp, "rw")) {
+            output.seek(profile.standard);
+            output.writeInt(Integer.reverseBytes(next.standard.width));
+            output.writeInt(Integer.reverseBytes(next.standard.height));
+            profile.tablet.write(output, next.tablet);
+            profile.resolutionOld.write(output, next.resolutionOld);
+            writeArguments(output, profile.newArguments, next.newArguments);
+            writeArguments(output, profile.oldArguments, next.oldArguments);
+            output.getFD().sync();
+        }
+        Reading verified = read(temp);
+        if (verified.profile != profile || !next.equals(verified.settings))
+            throw new IOException("写入的 Backbuffer Size 与目标不一致");
+        PixelFiles.copyAccess(library, temp);
+    }
+
+    private static JSONObject updateIncremental(String pkg, File installed, boolean apply, int width, int height)
+            throws Exception {
+        BackbufferMount mount = new BackbufferMount(pkg, installed);
+        try (RandomAccessFile guard = new RandomAccessFile(mount.lock, "rw");
+             FileLock lock = guard.getChannel().lock()) {
+            File previous = mount.currentCopy();
+            Reading before = read(mount.library);
+            if (!apply && previous != null) {
+                mount.restore(previous);
+                Reading restored = read(mount.library);
+                return restored.settings.state(restored.profile, true, true);
+            }
+            Settings next = target(before.profile, apply, width, height);
+            if (before.settings.equals(next)) return next.state(before.profile, false, true);
+            File temp = mount.newCopy();
+            boolean mounted = false;
+            try {
+                patch(mount.library, temp, before, next);
+                mount.replace(temp, previous);
+                mounted = true;
+                if (previous != null) Files.delete(previous.toPath());
+                return next.state(before.profile, true, true);
+            } finally {
+                if (!mounted) Files.deleteIfExists(temp.toPath());
+            }
+        }
+    }
+
+    private static JSONObject updateFile(File library, boolean apply, int width, int height) throws Exception {
+        File directory = library.getParentFile();
+        // Android shares the installed native library between Android users.
+        try (RandomAccessFile guard = new RandomAccessFile(new File(directory, ".genshin-output.lock"), "rw");
+             FileLock lock = guard.getChannel().lock()) {
+            Reading before = read(library);
+            Settings next = target(before.profile, apply, width, height);
+            if (before.settings.equals(next)) return next.state(before.profile, false, false);
+            File temp = new File(directory, ".genshin-output.tmp");
+            try {
+                patch(library, temp, before, next);
+                Files.move(temp.toPath(), library.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                return next.state(before.profile, true, false);
+            } finally {
+                Files.deleteIfExists(temp.toPath());
+            }
+        }
+    }
+
     static JSONObject run(String pkg, String user, String action, int width, int height) throws Exception {
         String listing = GradeWorker.command("pm", "path", "--user", user, pkg);
         File library = null;
@@ -166,62 +244,29 @@ final class OutputBudget72 {
             }
         }
         if (library == null || !library.isFile()) throw new IOException("安装目录中没有可编辑的 ARM64 程序文件");
-        File directory = library.getParentFile();
-        boolean incremental = isIncrementalInstall(directory);
+        boolean incremental = isIncrementalInstall(library.getParentFile());
         if (action.equals("status")) {
+            if (incremental && Os.getuid() == 0) {
+                File global = BackbufferMount.inInitNamespace(library);
+                if (global.isFile()) library = global;
+            }
             Reading reading = read(library);
-            return reading.settings.state(reading.profile, false).put("incremental", incremental);
+            return reading.settings.state(reading.profile, false, incremental);
         }
-        if (action.equals("applyOutput")) {
+        boolean apply = action.equals("applyOutput");
+        if (apply) {
             if (width < 1 || width > 65535 || height < 1 || height > 65535 || (long) width * height > Integer.MAX_VALUE)
                 throw new IOException("宽高须在 1 至 65535 之间，且像素总数须在 32 位整数范围内");
         } else if (!action.equals("restoreOutput")) {
             throw new IOException("未知的 Backbuffer Size 操作");
         }
-        if (incremental) throw new IOException(INCREMENTAL_INSTALL_MESSAGE);
-
-        // Android shares the installed native library between Android users.
-        try (RandomAccessFile guard = new RandomAccessFile(new File(directory, ".genshin-output.lock"), "rw");
-             FileLock lock = guard.getChannel().lock()) {
-            Reading before = read(library);
-            Profile profile = before.profile;
-            Settings next;
-            if (action.equals("applyOutput")) {
-                Size target = new Size(width, height);
-                next = new Settings(target, target, target, target, target);
-            } else {
-                next = profile.defaults();
-            }
-            if (before.settings.equals(next)) return next.state(profile, false);
-            File temp = new File(directory, ".genshin-output.tmp");
-            try {
-                Files.copy(library.toPath(), temp.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                Reading copied = read(temp);
-                if (copied.profile != profile || !before.settings.equals(copied.settings))
-                    throw new IOException("程序文件已更新，请重新读取");
-                try (RandomAccessFile output = new RandomAccessFile(temp, "rw")) {
-                    output.seek(profile.standard);
-                    output.writeInt(Integer.reverseBytes(next.standard.width));
-                    output.writeInt(Integer.reverseBytes(next.standard.height));
-                    profile.tablet.write(output, next.tablet);
-                    profile.resolutionOld.write(output, next.resolutionOld);
-                    writeArguments(output, profile.newArguments, next.newArguments);
-                    writeArguments(output, profile.oldArguments, next.oldArguments);
-                    output.getFD().sync();
-                }
-                Reading verified = read(temp);
-                if (verified.profile != profile || !next.equals(verified.settings))
-                    throw new IOException("写入的 Backbuffer Size 与目标不一致");
-                PixelFiles.copyAccess(library, temp);
-                Files.move(temp.toPath(), library.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                return next.state(profile, true);
-            } finally {
-                Files.deleteIfExists(temp.toPath());
-            }
+        try {
+            return incremental ? updateIncremental(pkg, library, apply, width, height)
+                    : updateFile(library, apply, width, height);
         } catch (IOException | ErrnoException e) {
             if (!isAccessDenied(e)) throw e;
             Log.w("GenshinFileService", action, e);
-            throw new IOException("当前 Root 配置无法写入原神安装目录。请在 Root 管理器中为本应用使用默认配置。", e);
+            throw new IOException("当前 Root 配置无法修改原神程序库。请在 Root 管理器中为本应用使用默认配置。", e);
         }
     }
 }

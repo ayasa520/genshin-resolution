@@ -34,6 +34,7 @@
 
     <string name="backbuffer_root_required">修改 Backbuffer Size 必须使用 Root 权限（ADB 模式仅可查看）</string>
     <string name="backbuffer_adb_readonly">当前为 ADB 模式，仅可查看；修改 Backbuffer Size 必须使用 Root</string>
+    <string name="backbuffer_incremental">增量安装使用临时修改，重启设备或更新游戏后需重新应用</string>
     <string name="scene_adb_readonly">当前目录 ADB 仅可读取，写入需要 Root</string>
 
     <string name="details_scene_toggle">各设备组明细</string>

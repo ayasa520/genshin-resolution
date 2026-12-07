@@ -447,7 +447,7 @@ public final class MainActivity extends AppCompatActivity {
         chipGame.setClickable(!busy && !permissionPending && games.size() > 1);
         btnRead.setEnabled(!busy && !permissionPending && !pkg.isEmpty());
         sceneInput.enable(sceneReady, !sceneReadOnly, !sceneDefault);
-        outputInput.enable(outputReady, !shellReadOnly && !outputIncremental, !outputDefault);
+        outputInput.enable(outputReady, !shellReadOnly, !outputDefault);
         btnRepair.setEnabled(!busy);
         btnLegacy.setEnabled(!busy);
     }
@@ -479,12 +479,11 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void updateBackbufferRootNotice() {
-        boolean readOnly = shellReadOnly || outputIncremental;
-        noticeBackbufferRoot.setVisibility(readOnly || !outputReady ? View.VISIBLE : View.GONE);
-        int bgAttr = readOnly
+        noticeBackbufferRoot.setVisibility(shellReadOnly || outputIncremental || !outputReady ? View.VISIBLE : View.GONE);
+        int bgAttr = shellReadOnly
                 ? com.google.android.material.R.attr.colorErrorContainer
                 : com.google.android.material.R.attr.colorSurfaceContainerHigh;
-        int fgAttr = readOnly
+        int fgAttr = shellReadOnly
                 ? com.google.android.material.R.attr.colorOnErrorContainer
                 : com.google.android.material.R.attr.colorOnSurfaceVariant;
         int bg = MaterialColors.getColor(noticeBackbufferRoot, bgAttr);
@@ -492,12 +491,9 @@ public final class MainActivity extends AppCompatActivity {
         noticeBackbufferRoot.setBackgroundTintList(ColorStateList.valueOf(bg));
         TextViewCompat.setCompoundDrawableTintList(noticeBackbufferRoot, ColorStateList.valueOf(fg));
         noticeBackbufferRoot.setTextColor(fg);
-        if (outputIncremental) {
-            noticeBackbufferRoot.setText(OutputBudget72.INCREMENTAL_INSTALL_MESSAGE);
-        } else {
-            noticeBackbufferRoot.setText(shellReadOnly
-                    ? R.string.backbuffer_adb_readonly : R.string.backbuffer_root_required);
-        }
+        int message = shellReadOnly ? R.string.backbuffer_adb_readonly
+                : outputIncremental ? R.string.backbuffer_incremental : R.string.backbuffer_root_required;
+        noticeBackbufferRoot.setText(message);
     }
 
     private void showSnackbar(String text, int duration) {
