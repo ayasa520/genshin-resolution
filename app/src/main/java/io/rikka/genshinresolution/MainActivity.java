@@ -72,7 +72,7 @@ public final class MainActivity extends AppCompatActivity {
     private Snackbar activeSnackbar;
 
     private boolean busy, sceneReady, outputReady, sceneDefault, outputDefault;
-    private boolean sceneReadOnly, shellReadOnly;
+    private boolean sceneReadOnly, shellReadOnly, outputIncremental;
     private boolean sceneDetailsExpanded, backbufferDetailsExpanded;
     private boolean useShizuku, permissionPending;
 
@@ -379,7 +379,7 @@ public final class MainActivity extends AppCompatActivity {
     private void select(int index) {
         pkg = index < 0 ? "" : games.get(index);
         sceneReady = outputReady = sceneDefault = outputDefault = false;
-        sceneReadOnly = shellReadOnly = false;
+        sceneReadOnly = shellReadOnly = outputIncremental = false;
 
         chipGame.setText(index < 0 ? getString(R.string.game_not_found) : labels.get(index));
         chipGame.setCloseIconVisible(games.size() > 1);
@@ -397,7 +397,7 @@ public final class MainActivity extends AppCompatActivity {
         setStatusText(textSceneStatus, getString(R.string.state_unread), false, false);
         setStatusText(textBackbufferStatus, getString(R.string.state_unread), false, false);
         noticeSceneReadonly.setVisibility(View.GONE);
-        updateBackbufferRootNotice(false);
+        updateBackbufferRootNotice();
 
         btnSceneDetailsToggle.setVisibility(View.GONE);
         btnBackbufferDetailsToggle.setVisibility(View.GONE);
@@ -447,7 +447,7 @@ public final class MainActivity extends AppCompatActivity {
         chipGame.setClickable(!busy && !permissionPending && games.size() > 1);
         btnRead.setEnabled(!busy && !permissionPending && !pkg.isEmpty());
         sceneInput.enable(sceneReady, !sceneReadOnly, !sceneDefault);
-        outputInput.enable(outputReady, !shellReadOnly, !outputDefault);
+        outputInput.enable(outputReady, !shellReadOnly && !outputIncremental, !outputDefault);
         btnRepair.setEnabled(!busy);
         btnLegacy.setEnabled(!busy);
     }
@@ -478,11 +478,13 @@ public final class MainActivity extends AppCompatActivity {
         view.setTextColor(MaterialColors.getColor(view, attr));
     }
 
-    private void updateBackbufferRootNotice(boolean adbReadOnly) {
-        int bgAttr = adbReadOnly
+    private void updateBackbufferRootNotice() {
+        boolean readOnly = shellReadOnly || outputIncremental;
+        noticeBackbufferRoot.setVisibility(readOnly || !outputReady ? View.VISIBLE : View.GONE);
+        int bgAttr = readOnly
                 ? com.google.android.material.R.attr.colorErrorContainer
                 : com.google.android.material.R.attr.colorSurfaceContainerHigh;
-        int fgAttr = adbReadOnly
+        int fgAttr = readOnly
                 ? com.google.android.material.R.attr.colorOnErrorContainer
                 : com.google.android.material.R.attr.colorOnSurfaceVariant;
         int bg = MaterialColors.getColor(noticeBackbufferRoot, bgAttr);
@@ -490,9 +492,12 @@ public final class MainActivity extends AppCompatActivity {
         noticeBackbufferRoot.setBackgroundTintList(ColorStateList.valueOf(bg));
         TextViewCompat.setCompoundDrawableTintList(noticeBackbufferRoot, ColorStateList.valueOf(fg));
         noticeBackbufferRoot.setTextColor(fg);
-        noticeBackbufferRoot.setText(adbReadOnly
-                ? R.string.backbuffer_adb_readonly
-                : R.string.backbuffer_root_required);
+        if (outputIncremental) {
+            noticeBackbufferRoot.setText(OutputBudget72.INCREMENTAL_INSTALL_MESSAGE);
+        } else {
+            noticeBackbufferRoot.setText(shellReadOnly
+                    ? R.string.backbuffer_adb_readonly : R.string.backbuffer_root_required);
+        }
     }
 
     private void showSnackbar(String text, int duration) {
@@ -589,7 +594,7 @@ public final class MainActivity extends AppCompatActivity {
                     busy = false;
                     if (action.equals("status")) {
                         sceneReady = outputReady = false;
-                        sceneReadOnly = shellReadOnly = false;
+                        sceneReadOnly = shellReadOnly = outputIncremental = false;
                         setStatusText(textSceneStatus, getString(R.string.state_unread), false, false);
                         setStatusText(textBackbufferStatus, getString(R.string.state_unread), false, false);
                         setOutputDisplay(getString(R.string.status_unavailable));
@@ -599,7 +604,7 @@ public final class MainActivity extends AppCompatActivity {
                         btnBackbufferDetailsToggle.setVisibility(View.GONE);
                         backbufferDetailsBody.setVisibility(View.GONE);
                         noticeSceneReadonly.setVisibility(View.GONE);
-                        updateBackbufferRootNotice(false);
+                        updateBackbufferRootNotice();
                     }
                     String msg = e.getMessage() == null || e.getMessage().isEmpty()
                             ? e.getClass().getSimpleName()
@@ -745,6 +750,7 @@ public final class MainActivity extends AppCompatActivity {
         JSONObject values = result.optJSONObject("outputBudget");
         outputReady = values != null;
         outputDefault = outputReady && values.optBoolean("default");
+        outputIncremental = outputReady && values.optBoolean("incremental");
         if (outputReady) {
             int wInt = values.optInt("width"), hInt = values.optInt("height");
             int stdW = values.optInt("standardWidth"), stdH = values.optInt("standardHeight");
@@ -787,7 +793,7 @@ public final class MainActivity extends AppCompatActivity {
 
         shellReadOnly = shell;
         if (shell) outputReady = false;
-        updateBackbufferRootNotice(shell);
+        updateBackbufferRootNotice();
 
         if (action.equals("status")) {
             int selectedGrade = result.optInt("grade", -1);

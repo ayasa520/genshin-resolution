@@ -1,15 +1,21 @@
 package io.rikka.genshinresolution;
 
+import android.system.ErrnoException;
+import android.system.OsConstants;
+import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
 import java.nio.channels.FileLock;
+import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import org.json.JSONObject;
 
 /** Backbuffer dimensions in the 7.2.0 ARM64 players (Global, Official CN, and Bilibili). */
 final class OutputBudget72 {
+    static final String INCREMENTAL_INSTALL_MESSAGE = "原神使用了增量安装。请用完整安装包覆盖安装后再修改输出分辨率。";
+
     private static final int IMMEDIATE = 0xffff << 5;
     private record Size(int width, int height) {
         String pixels() { return width + " × " + height + " px"; }
@@ -133,6 +139,23 @@ final class OutputBudget72 {
         }
     }
 
+    private static boolean isIncrementalInstall(File directory) throws Exception {
+        try {
+            String type = GradeWorker.command("/system/bin/stat", "-f", "-c", "%t", directory.getPath());
+            return type.equals("5346434e49"); // INCFS_MAGIC_NUMBER
+        } catch (IOException e) {
+            Log.w("GenshinFileService", "Unable to identify the installation filesystem", e);
+            return false;
+        }
+    }
+
+    private static boolean isAccessDenied(Exception error) {
+        if (error instanceof AccessDeniedException) return true;
+        Throwable cause = error instanceof ErrnoException ? error : error.getCause();
+        return cause instanceof ErrnoException e
+                && (e.errno == OsConstants.EACCES || e.errno == OsConstants.EPERM);
+    }
+
     static JSONObject run(String pkg, String user, String action, int width, int height) throws Exception {
         String listing = GradeWorker.command("pm", "path", "--user", user, pkg);
         File library = null;
@@ -143,9 +166,11 @@ final class OutputBudget72 {
             }
         }
         if (library == null || !library.isFile()) throw new IOException("安装目录中没有可编辑的 ARM64 程序文件");
+        File directory = library.getParentFile();
+        boolean incremental = isIncrementalInstall(directory);
         if (action.equals("status")) {
             Reading reading = read(library);
-            return reading.settings.state(reading.profile, false);
+            return reading.settings.state(reading.profile, false).put("incremental", incremental);
         }
         if (action.equals("applyOutput")) {
             if (width < 1 || width > 65535 || height < 1 || height > 65535 || (long) width * height > Integer.MAX_VALUE)
@@ -153,9 +178,9 @@ final class OutputBudget72 {
         } else if (!action.equals("restoreOutput")) {
             throw new IOException("未知的 Backbuffer Size 操作");
         }
+        if (incremental) throw new IOException(INCREMENTAL_INSTALL_MESSAGE);
 
         // Android shares the installed native library between Android users.
-        File directory = library.getParentFile();
         try (RandomAccessFile guard = new RandomAccessFile(new File(directory, ".genshin-output.lock"), "rw");
              FileLock lock = guard.getChannel().lock()) {
             Reading before = read(library);
@@ -193,6 +218,10 @@ final class OutputBudget72 {
             } finally {
                 Files.deleteIfExists(temp.toPath());
             }
+        } catch (IOException | ErrnoException e) {
+            if (!isAccessDenied(e)) throw e;
+            Log.w("GenshinFileService", action, e);
+            throw new IOException("当前 Root 配置无法写入原神安装目录。请在 Root 管理器中为本应用使用默认配置。", e);
         }
     }
 }

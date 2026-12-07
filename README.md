@@ -36,6 +36,8 @@ Android 上调整《原神》**3D 渲染分辨率**与**输出分辨率（Backbu
 
 ADB 模式修改 3D 渲染分辨率时会在游戏资源目录保留原文件，首次写入需预留约 140 MB 空间；点击「恢复默认」并逐字节比对一致后会放回原文件，保留其所有者、权限和 inode。
 
+如果原神使用了 Android 增量安装（IncFS），Backbuffer 参数仅可查看。可用同签名的完整安装包覆盖安装以保留游戏数据。通过 ADB 安装时，单 APK 用 `adb install -r --no-incremental`，拆分包用 `adb install-multiple -r --no-incremental` 并提供同一版本的全部 APK。
+
 ## 技术细节
 
 ### 3D 渲染分辨率（`24230448.blk`）
