@@ -187,32 +187,63 @@ final class OutputBudget72 {
         PixelFiles.copyAccess(library, temp);
     }
 
-    private static JSONObject updateIncremental(String pkg, File installed, boolean apply, int width, int height)
-            throws Exception {
-        BackbufferMount mount = new BackbufferMount(pkg, installed);
-        try (RandomAccessFile guard = new RandomAccessFile(mount.lock, "rw");
-             FileLock lock = guard.getChannel().lock()) {
-            File previous = mount.currentCopy();
-            Reading before = read(mount.library);
-            if (!apply && previous != null) {
-                mount.restore(previous);
-                Reading restored = read(mount.library);
-                return restored.settings.state(restored.profile, true, true);
+    private static void cleanOutputCopies(String pkg) {
+        if (Os.getuid() != 0) return;
+        try {
+            BackbufferCopies copies = BackbufferCopies.open(false);
+            if (copies == null) return;
+            try (RandomAccessFile guard = new RandomAccessFile(copies.lock, "rw");
+                 FileLock lock = guard.getChannel().lock()) {
+                copies.migrateLegacy();
+                copies.cleanUnused(pkg);
             }
-            Settings next = target(before.profile, apply, width, height);
-            if (before.settings.equals(next)) return next.state(before.profile, false, true);
-            File temp = mount.newCopy();
-            boolean mounted = false;
+        } catch (IOException | ErrnoException e) {
+            Log.w("GenshinFileService", "Unable to open the Backbuffer copy directory for cleanup", e);
+        }
+    }
+
+    private static JSONObject updateIncremental(String pkg, String user, File installed, boolean apply, int width,
+                                                int height) throws Exception {
+        BackbufferMount mount = new BackbufferMount(installed);
+        BackbufferCopies copies = BackbufferCopies.open(true);
+        try (RandomAccessFile guard = new RandomAccessFile(copies.lock, "rw");
+             FileLock lock = guard.getChannel().lock()) {
+            // The installation and mount are shared by Android users. Keep migration,
+            // staging and cleanup under the same lock so no worker can collect a copy
+            // while another worker is preparing it or needs it for rollback.
+            copies.migrateLegacy();
+            copies.cleanUnused(pkg);
+            File previous = mount.currentCopy(copies.forGame(pkg));
+            Reading before = read(mount.library);
+            if (!apply && previous == null) return before.settings.state(before.profile, false, true);
             try {
-                patch(mount.library, temp, before, next);
-                mount.replace(temp, previous);
-                mounted = true;
-                if (previous != null) Files.delete(previous.toPath());
-                return next.state(before.profile, true, true);
+                if (apply) {
+                    Settings next = target(before.profile, true, width, height);
+                    if (before.settings.equals(next)) return next.state(before.profile, false, true);
+                    File temp = copies.create(pkg);
+                    patch(mount.library, temp, before, next);
+                    Reading verified = mount.replace(previous, temp, () -> {
+                        Reading visible = readMountedLibrary(pkg, user, installed, mount);
+                        if (visible.profile != before.profile || !next.equals(visible.settings))
+                            throw new IOException("挂载后的 Backbuffer Size 与目标不一致");
+                        return visible;
+                    });
+                    return verified.settings.state(verified.profile, true, true);
+                }
+                Reading restored = mount.replace(previous, null, () -> readMountedLibrary(pkg, user, installed, mount));
+                return restored.settings.state(restored.profile, true, true);
             } finally {
-                if (!mounted) Files.deleteIfExists(temp.toPath());
+                copies.cleanUnused(pkg);
             }
         }
+    }
+
+    private static Reading readMountedLibrary(String pkg, String user, File installed, BackbufferMount mount)
+            throws Exception {
+        // Package Manager does not take our lock and can switch code paths during
+        // the copy. Treat a mount at a retired installation path as a failed write.
+        if (!installed.equals(findLibrary(pkg, user))) throw new IOException("原神安装位置已更新，请重新读取");
+        return read(mount.library);
     }
 
     private static JSONObject updateFile(File library, boolean apply, int width, int height) throws Exception {
@@ -234,21 +265,24 @@ final class OutputBudget72 {
         }
     }
 
-    static JSONObject run(String pkg, String user, String action, int width, int height) throws Exception {
+    private static File findLibrary(String pkg, String user) throws Exception {
         String listing = GradeWorker.command("pm", "path", "--user", user, pkg);
-        File library = null;
         for (String line : listing.split("\\R")) {
             if (line.startsWith("package:") && line.endsWith("/base.apk")) {
-                library = new File(new File(line.substring(8)).getParentFile(), "lib/arm64/libyuanshen.so");
-                break;
+                return new File(new File(line.substring(8)).getParentFile(), "lib/arm64/libyuanshen.so");
             }
         }
+        return null;
+    }
+
+    static JSONObject run(String pkg, String user, String action, int width, int height) throws Exception {
+        File library = findLibrary(pkg, user);
         if (library == null || !library.isFile()) throw new IOException("安装目录中没有可编辑的 ARM64 程序文件");
         boolean incremental = isIncrementalInstall(library.getParentFile());
         if (action.equals("status")) {
+            cleanOutputCopies(pkg);
             if (incremental && Os.getuid() == 0) {
-                File global = BackbufferMount.inInitNamespace(library);
-                if (global.isFile()) library = global;
+                library = BackbufferMount.inInitNamespace(library);
             }
             Reading reading = read(library);
             return reading.settings.state(reading.profile, false, incremental);
@@ -261,8 +295,9 @@ final class OutputBudget72 {
             throw new IOException("未知的 Backbuffer Size 操作");
         }
         try {
-            return incremental ? updateIncremental(pkg, library, apply, width, height)
-                    : updateFile(library, apply, width, height);
+            if (incremental) return updateIncremental(pkg, user, library, apply, width, height);
+            cleanOutputCopies(pkg);
+            return updateFile(library, apply, width, height);
         } catch (IOException | ErrnoException e) {
             if (!isAccessDenied(e)) throw e;
             Log.w("GenshinFileService", action, e);
