@@ -20,6 +20,24 @@ final class ShizukuGateway {
 
     static JSONObject execute(Context context, String game, int user, String action, int width, int height)
             throws Exception {
+        if (OutputDiagnostics.ACTION.equals(action)) {
+            return executeWorker(context, game, user, action, width, height, null);
+        }
+        // Hold the backup inode lock in the app domain: SELinux denies file:lock on app_data_file to shell.
+        synchronized (LOCK) {
+            try (ParcelFileDescriptor backup = PixelBackup.open(context.getDataDir(), game);
+                 ParcelFileDescriptor.AutoCloseOutputStream lockStream =
+                         new ParcelFileDescriptor.AutoCloseOutputStream(
+                                 ParcelFileDescriptor.dup(backup.getFileDescriptor()));
+                 FileLock ignored = lockStream.getChannel().lock()) {
+                return executeWorker(context, game, user, action, width, height, backup);
+            }
+        }
+    }
+
+    private static JSONObject executeWorker(Context context, String game, int user, String action,
+                                            int width, int height, ParcelFileDescriptor backup)
+            throws Exception {
         CompletableFuture<IFileWorker> connected = new CompletableFuture<>();
         ServiceConnection connection = new ServiceConnection() {
             @Override public void onServiceConnected(ComponentName name, IBinder binder) {
@@ -32,26 +50,17 @@ final class ShizukuGateway {
         Shizuku.UserServiceArgs args = new Shizuku.UserServiceArgs(new ComponentName(context, ShizukuFileService.class))
                 .daemon(false).processNameSuffix("file_worker").tag("pixels-" + UUID.randomUUID())
                 .version((int) context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode());
-        // Hold the backup inode lock in the app domain: SELinux denies file:lock on app_data_file to shell.
-        synchronized (LOCK) {
-            try (ParcelFileDescriptor backup = PixelBackup.open(context.getDataDir(), game);
-                 ParcelFileDescriptor.AutoCloseOutputStream lockStream =
-                         new ParcelFileDescriptor.AutoCloseOutputStream(
-                                 ParcelFileDescriptor.dup(backup.getFileDescriptor()));
-                 FileLock ignored = lockStream.getChannel().lock()) {
-                Shizuku.bindUserService(args, connection);
-                try {
-                    IFileWorker worker = connected.get(20, TimeUnit.SECONDS);
-                    return new JSONObject(worker.execute(game, user, action, width, height, backup));
-                } catch (RemoteException e) {
-                    throw new IOException("Shizuku 文件服务已断开，请重新读取配置确认状态", e);
-                } catch (TimeoutException e) {
-                    throw new IOException("Shizuku 文件服务连接超时", e);
-                } finally {
-                    try { Shizuku.unbindUserService(args, connection, true); }
-                    catch (RuntimeException e) { android.util.Log.w("ShizukuGateway", "unbindUserService", e); }
-                }
-            }
+        Shizuku.bindUserService(args, connection);
+        try {
+            IFileWorker worker = connected.get(20, TimeUnit.SECONDS);
+            return new JSONObject(worker.execute(game, user, action, width, height, backup));
+        } catch (RemoteException e) {
+            throw new IOException("Shizuku 文件服务已断开，请重新读取配置确认状态", e);
+        } catch (TimeoutException e) {
+            throw new IOException("Shizuku 文件服务连接超时", e);
+        } finally {
+            try { Shizuku.unbindUserService(args, connection, true); }
+            catch (RuntimeException e) { android.util.Log.w("ShizukuGateway", "unbindUserService", e); }
         }
     }
 }

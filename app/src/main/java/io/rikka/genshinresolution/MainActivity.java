@@ -1,5 +1,9 @@
 package io.rikka.genshinresolution;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -20,6 +24,7 @@ import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.widget.TextViewCompat;
+import androidx.lifecycle.ViewModelProvider;
 import androidx.transition.TransitionManager;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.chip.Chip;
@@ -57,7 +62,7 @@ public final class MainActivity extends AppCompatActivity {
     private Chip chipGame, chipAuth;
     private TextView textOutputLabel, textOutputValue, textGrade, textBannerVersion;
     private View bannerVersion, bannerRepair, bannerLegacy;
-    private MaterialButton btnRead, btnRepair, btnLegacy;
+    private MaterialButton btnRead, btnRepair, btnLegacy, btnOutputDiagnostics;
 
     private ViewGroup cardScene, cardBackbuffer;
     private TextView textSceneStatus, textSceneDetails, noticeSceneReadonly;
@@ -70,17 +75,19 @@ public final class MainActivity extends AppCompatActivity {
 
     private SizeInput sceneInput, outputInput;
     private Snackbar activeSnackbar;
+    private OutputDiagnosticsSession diagnostics;
 
     private boolean busy, sceneReady, outputReady, sceneDefault, outputDefault;
     private boolean sceneReadOnly, shellReadOnly, outputIncremental;
     private boolean sceneDetailsExpanded, backbufferDetailsExpanded;
     private boolean useShizuku, permissionPending;
+    private String permissionAction = "status";
 
     private final Shizuku.OnRequestPermissionResultListener permissionResult = (code, result) -> {
         if (code != REQUEST_SHIZUKU || !permissionPending) return;
         permissionPending = false;
         updateControls();
-        if (result == PackageManager.PERMISSION_GRANTED && useShizuku) run("status");
+        if (result == PackageManager.PERMISSION_GRANTED && useShizuku) run(permissionAction);
         else showSnackbar(getString(R.string.err_shizuku_denied), Snackbar.LENGTH_LONG);
     };
 
@@ -98,6 +105,7 @@ public final class MainActivity extends AppCompatActivity {
         EdgeToEdge.enable(this);
         setContentView(R.layout.activity_main);
 
+        diagnostics = new ViewModelProvider(this).get(OutputDiagnosticsSession.class);
         detectGames();
         bindViews();
         applyResponsiveLayout();
@@ -109,6 +117,7 @@ public final class MainActivity extends AppCompatActivity {
         Shizuku.addBinderDeadListener(binderDead);
 
         permissionPending = saved != null && saved.getBoolean("permissionPending");
+        if (saved != null) permissionAction = saved.getString("permissionAction", "status");
         sceneDetailsExpanded = saved != null && saved.getBoolean("sceneDetailsExpanded");
         backbufferDetailsExpanded = saved != null && saved.getBoolean("backbufferDetailsExpanded");
 
@@ -125,6 +134,10 @@ public final class MainActivity extends AppCompatActivity {
             setDetailsExpanded(cardBackbuffer, backbufferDetailsBody, iconBackbufferChevron, backbufferDetailsExpanded, false);
             if (saved.getBoolean("read")) run("status");
         }
+        diagnostics.state().observe(this, state -> {
+            updateControls();
+            if (!state.error().isEmpty()) showSnackbar(state.error(), Snackbar.LENGTH_LONG);
+        });
     }
 
     private void detectGames() {
@@ -173,6 +186,7 @@ public final class MainActivity extends AppCompatActivity {
         backbufferDetailsBody = findViewById(R.id.backbuffer_details_body);
         textBackbufferValues = findViewById(R.id.text_backbuffer_values);
         iconBackbufferChevron = findViewById(R.id.icon_backbuffer_chevron);
+        btnOutputDiagnostics = findViewById(R.id.btn_output_diagnostics);
 
         sceneInput = new SizeInput(
                 findViewById(R.id.til_scene_width), findViewById(R.id.edit_scene_width),
@@ -241,6 +255,7 @@ public final class MainActivity extends AppCompatActivity {
         btnRead.setOnClickListener(v -> run("status"));
         btnRepair.setOnClickListener(v -> run("repairAccess"));
         btnLegacy.setOnClickListener(v -> run("closeLegacy"));
+        btnOutputDiagnostics.setOnClickListener(v -> openOutputDiagnostics());
 
         btnSceneDetailsToggle.setOnClickListener(v -> {
             sceneDetailsExpanded = !sceneDetailsExpanded;
@@ -365,6 +380,7 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         void enable(boolean ready, boolean writable, boolean canRestore) {
+            boolean busy = isBusy();
             boolean editable = !busy && !pkg.isEmpty() && writable;
             widthLayout.setEnabled(editable);
             heightLayout.setEnabled(editable);
@@ -440,7 +456,12 @@ public final class MainActivity extends AppCompatActivity {
                 .show();
     }
 
+    private boolean isBusy() {
+        return busy || diagnostics.current().running();
+    }
+
     private void updateControls() {
+        boolean busy = isBusy();
         progress.setVisibility(busy ? View.VISIBLE : View.INVISIBLE);
         chipAuth.setEnabled(!busy && !permissionPending);
         chipGame.setEnabled(!busy && !permissionPending && !games.isEmpty());
@@ -450,6 +471,10 @@ public final class MainActivity extends AppCompatActivity {
         outputInput.enable(outputReady, !shellReadOnly, !outputDefault);
         btnRepair.setEnabled(!busy);
         btnLegacy.setEnabled(!busy);
+        OutputDiagnosticsSession.State diagnostic = diagnostics.current();
+        btnOutputDiagnostics.setEnabled(!busy && !permissionPending && !pkg.isEmpty());
+        btnOutputDiagnostics.setText(diagnostic.running() ? R.string.action_collecting_diagnostics
+                : diagnostic.report().isEmpty() ? R.string.action_collect_diagnostics : R.string.action_view_diagnostics);
     }
 
     private void setOutputDisplay(String raw) {
@@ -504,6 +529,55 @@ public final class MainActivity extends AppCompatActivity {
         activeSnackbar.show();
     }
 
+    private void openOutputDiagnostics() {
+        String report = diagnostics.current().report();
+        if (report.isEmpty()) {
+            confirmOutputDiagnostics();
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.output_diagnostics_title)
+                .setMessage(report)
+                .setNeutralButton(R.string.action_collect_again, (dialog, which) -> confirmOutputDiagnostics())
+                .setNegativeButton(R.string.action_copy_diagnostics, (dialog, which) -> {
+                    ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+                    clipboard.setPrimaryClip(ClipData.newPlainText(getString(R.string.output_diagnostics_title), report));
+                    showSnackbar(getString(R.string.msg_diagnostics_copied), Snackbar.LENGTH_SHORT);
+                })
+                .setPositiveButton(R.string.action_share_diagnostics, (dialog, which) -> {
+                    Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_TEXT, report);
+                    startActivity(Intent.createChooser(share, getString(R.string.action_share_diagnostics)));
+                })
+                .show();
+    }
+
+    private void confirmOutputDiagnostics() {
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.output_diagnostics_title)
+                .setMessage(getString(R.string.output_diagnostics_instructions, OutputDiagnostics.DURATION_SECONDS))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.action_open_game_and_collect, (dialog, which) -> run(OutputDiagnostics.ACTION))
+                .show();
+    }
+
+    private void captureOutput() {
+        // The game can put this Activity into the background or recreate it with
+        // a new orientation, so the worker only needs the application context.
+        Context context = getApplicationContext();
+        String game = pkg;
+        int user = android.os.Process.myUid() / 100000;
+        boolean shizuku = useShizuku;
+        diagnostics.start(() -> {
+            PackageManager packages = context.getPackageManager();
+            String appVersion = packages.getPackageInfo(context.getPackageName(), 0).versionName;
+            String gameVersion = packages.getPackageInfo(game, 0).versionName;
+            JSONObject result = execute(context, shizuku, game, user, OutputDiagnostics.ACTION, 0, 0);
+            return "Assistant version: " + appVersion + "\nGame version: " + gameVersion + "\n\n"
+                    + result.getString("diagnostics");
+        });
+    }
+
     private int readNumber(TextInputLayout layout, TextInputEditText field, int limit) {
         CharSequence raw = field.getText();
         try {
@@ -520,7 +594,8 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void run(String action) {
-        if (busy || permissionPending || pkg.isEmpty()) return;
+        if (isBusy() || permissionPending || pkg.isEmpty()) return;
+        boolean collect = OutputDiagnostics.ACTION.equals(action);
         if (useShizuku) {
             try {
                 if (!Shizuku.pingBinder()) {
@@ -533,6 +608,7 @@ public final class MainActivity extends AppCompatActivity {
                 }
                 if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
                     permissionPending = true;
+                    permissionAction = collect ? action : "status";
                     updateControls();
                     Shizuku.requestPermission(REQUEST_SHIZUKU);
                     return;
@@ -546,6 +622,10 @@ public final class MainActivity extends AppCompatActivity {
             }
         }
 
+        if (collect) {
+            captureOutput();
+            return;
+        }
         int width = 0, height = 0;
         if (action.equals("apply") || action.equals("applyOutput")) {
             boolean isOutput = action.equals("applyOutput");
@@ -573,10 +653,7 @@ public final class MainActivity extends AppCompatActivity {
 
         new Thread(() -> {
             try {
-                JSONObject result = shizuku
-                        ? ShizukuGateway.execute(this, selectedGame, user, action, w, h)
-                        : rootExecute(selectedGame, user, action, w, h);
-                if (result.has("error")) throw new IOException(result.getString("error"));
+                JSONObject result = execute(this, shizuku, selectedGame, user, action, w, h);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     busy = false;
@@ -612,8 +689,18 @@ public final class MainActivity extends AppCompatActivity {
         }, "GenshinFileEditor").start();
     }
 
-    private JSONObject rootExecute(String pkg, int user, String action, int w, int h) throws Exception {
-        String apk = getApplicationInfo().sourceDir.replace("'", "'\\''");
+    private static JSONObject execute(Context context, boolean shizuku, String pkg, int user, String action,
+                                      int width, int height) throws Exception {
+        JSONObject result = shizuku
+                ? ShizukuGateway.execute(context, pkg, user, action, width, height)
+                : rootExecute(context, pkg, user, action, width, height);
+        if (result.has("error")) throw new IOException(result.getString("error"));
+        return result;
+    }
+
+    private static JSONObject rootExecute(Context context, String pkg, int user, String action, int w, int h)
+            throws Exception {
+        String apk = context.getApplicationInfo().sourceDir.replace("'", "'\\''");
         String args = " " + w + " " + h;
         // Some root managers inherit Android's per-app data mounts.
         String command = "echo " + ROOT_STARTED + "; export CLASSPATH='" + apk + "'; set --; "
@@ -621,7 +708,7 @@ public final class MainActivity extends AppCompatActivity {
                 + "then set -- /system/bin/nsenter -t 1 -m --; fi; "
                 + "exec \"$@\" /system/bin/app_process /system/bin "
                 + PixelWorker.class.getName() + " " + pkg + " " + user + " " + action + args;
-        Process proc = startSu(command);
+        Process proc = startSu(context, command);
         StringBuilder output = new StringBuilder();
         try (BufferedReader lines = new BufferedReader(
                 new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
@@ -647,15 +734,15 @@ public final class MainActivity extends AppCompatActivity {
         String info = detail.toString().trim();
         if (!rootStarted) {
             if (info.isEmpty() || isRootDeniedText(info)) {
-                throw new IOException(getString(R.string.err_root_denied));
+                throw new IOException(context.getString(R.string.err_root_denied));
             }
-            throw new IOException(getString(R.string.err_root_exec_failed, info));
+            throw new IOException(context.getString(R.string.err_root_exec_failed, info));
         }
-        if (!info.isEmpty()) throw new IOException(getString(R.string.err_root_exec_failed, info));
-        throw new IOException(getString(R.string.err_root_no_output));
+        if (!info.isEmpty()) throw new IOException(context.getString(R.string.err_root_exec_failed, info));
+        throw new IOException(context.getString(R.string.err_root_no_output));
     }
 
-    private Process startSu(String command) throws IOException {
+    private static Process startSu(Context context, String command) throws IOException {
         IOException firstError = null;
         IOException lastError = null;
         for (String binary : new String[]{"su", "/system/bin/su"}) {
@@ -667,7 +754,7 @@ public final class MainActivity extends AppCompatActivity {
             }
         }
         if (isSuUnavailable(firstError) || isSuUnavailable(lastError)) {
-            throw new IOException(getString(R.string.err_root_denied), firstError);
+            throw new IOException(context.getString(R.string.err_root_denied), firstError);
         }
         throw firstError;
     }
@@ -826,6 +913,7 @@ public final class MainActivity extends AppCompatActivity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putBoolean("permissionPending", permissionPending);
+        out.putString("permissionAction", permissionAction);
         out.putString("game", pkg);
         CharSequence sw = sceneInput.width.getText(), sh = sceneInput.height.getText();
         CharSequence ow = outputInput.width.getText(), oh = outputInput.height.getText();
@@ -833,7 +921,7 @@ public final class MainActivity extends AppCompatActivity {
         out.putString("height", sh == null ? "" : sh.toString());
         out.putString("outputWidth", ow == null ? "" : ow.toString());
         out.putString("outputHeight", oh == null ? "" : oh.toString());
-        out.putBoolean("read", !busy && (sceneReady || outputReady || shellReadOnly));
+        out.putBoolean("read", !isBusy() && (sceneReady || outputReady || shellReadOnly));
         out.putBoolean("sceneDetailsExpanded", sceneDetailsExpanded);
         out.putBoolean("backbufferDetailsExpanded", backbufferDetailsExpanded);
     }

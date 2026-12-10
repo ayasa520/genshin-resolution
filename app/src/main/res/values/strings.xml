@@ -49,6 +49,16 @@
     <string name="preset_native">原生 %1$d × %2$d</string>
     <string name="action_apply">应用</string>
     <string name="action_restore_default">恢复默认</string>
+    <string name="action_collect_diagnostics">采集输出日志</string>
+    <string name="action_collecting_diagnostics">正在采集输出日志…</string>
+    <string name="action_view_diagnostics">查看输出日志</string>
+    <string name="output_diagnostics_title">输出诊断日志</string>
+    <string name="output_diagnostics_instructions">助手会打开原神并采集约 %1$d 秒。请在游戏内复现异常，等待采集结束后回到助手查看日志。如果刚修改过输出分辨率，请先完全退出原神。</string>
+    <string name="action_open_game_and_collect">打开原神并采集</string>
+    <string name="action_collect_again">重新采集</string>
+    <string name="action_copy_diagnostics">复制</string>
+    <string name="action_share_diagnostics">分享日志</string>
+    <string name="msg_diagnostics_copied">已复制输出日志</string>
 
     <string name="banner_repair_text">游戏资源权限异常，可能导致无法加载。</string>
     <string name="banner_repair_action">修复权限</string>

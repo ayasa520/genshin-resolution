@@ -275,17 +275,29 @@ final class OutputBudget72 {
         return null;
     }
 
-    static JSONObject run(String pkg, String user, String action, int width, int height) throws Exception {
+    private static File requireLibrary(String pkg, String user) throws Exception {
         File library = findLibrary(pkg, user);
         if (library == null || !library.isFile()) throw new IOException("安装目录中没有可编辑的 ARM64 程序文件");
+        return library;
+    }
+
+    private static JSONObject status(File library, boolean incremental) throws Exception {
+        if (incremental && Os.getuid() == 0) library = BackbufferMount.inInitNamespace(library);
+        Reading reading = read(library);
+        return reading.settings.state(reading.profile, false, incremental);
+    }
+
+    static JSONObject inspect(String pkg, String user) throws Exception {
+        File library = requireLibrary(pkg, user);
+        return status(library, isIncrementalInstall(library.getParentFile()));
+    }
+
+    static JSONObject run(String pkg, String user, String action, int width, int height) throws Exception {
+        File library = requireLibrary(pkg, user);
         boolean incremental = isIncrementalInstall(library.getParentFile());
         if (action.equals("status")) {
             cleanOutputCopies(pkg);
-            if (incremental && Os.getuid() == 0) {
-                library = BackbufferMount.inInitNamespace(library);
-            }
-            Reading reading = read(library);
-            return reading.settings.state(reading.profile, false, incremental);
+            return status(library, incremental);
         }
         boolean apply = action.equals("applyOutput");
         if (apply) {

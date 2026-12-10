@@ -18,11 +18,12 @@ public final class PixelWorker {
         if (uid != 0 && !shell) throw new IOException("需要 Root 或 Shizuku 授权");
         if (!GradeWorker.GAMES.contains(pkg) || !user.matches("[0-9]+")) throw new IOException("无效的游戏或用户");
         if (!Arrays.asList("status", "apply", "defaults", "restore", "applyOutput", "restoreOutput",
-                "repairAccess", "closeLegacy").contains(action)) throw new IOException("未知操作");
+                "repairAccess", "closeLegacy", OutputDiagnostics.ACTION).contains(action)) throw new IOException("未知操作");
         boolean outputAction = action.equals("applyOutput") || action.equals("restoreOutput");
+        boolean diagnostic = OutputDiagnostics.ACTION.equals(action);
         if (shell && (outputAction || action.equals("repairAccess") || action.equals("closeLegacy")))
             throw new IOException("此操作需要 Root 或以 Root 启动的 Shizuku");
-        if (shell && !action.equals("status") &&
+        if (shell && !diagnostic && !action.equals("status") &&
                 !GradeWorker.command("sh", "-c", "pidof " + pkg + " || true").isEmpty())
             throw new IOException("请先退出原神，再通过 Shizuku（ADB）写入或恢复 renderResolution");
         JSONObject result = new JSONObject().put("uid", uid);
@@ -33,6 +34,7 @@ public final class PixelWorker {
             if (line.startsWith(prefix)) gameUid = Integer.parseInt(line.substring(prefix.length()).trim());
         }
         if (gameUid < 0) throw new IOException("所选 Android 用户未安装该游戏");
+        if (diagnostic) return result.put("diagnostics", OutputDiagnostics.collect(pkg, user, gameUid));
         if (action.equals("status")) {
             result.put("output", UnityOutput.read(pkg, user, gameUid));
             if (!shell) {
