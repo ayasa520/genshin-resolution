@@ -26,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat;
 import androidx.core.widget.TextViewCompat;
 import androidx.lifecycle.ViewModelProvider;
 import androidx.transition.TransitionManager;
+import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.chip.ChipGroup;
@@ -58,6 +59,7 @@ public final class MainActivity extends AppCompatActivity {
     private String pkg = "";
 
     private View rootView;
+    private MaterialToolbar toolbar;
     private LinearProgressIndicator progress;
     private Chip chipGame, chipAuth;
     private TextView textOutputLabel, textOutputValue, textGrade, textBannerVersion;
@@ -179,6 +181,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void bindViews() {
         rootView = findViewById(R.id.root);
+        toolbar = findViewById(R.id.toolbar);
         progress = findViewById(R.id.progress);
         chipGame = findViewById(R.id.chip_game);
         chipAuth = findViewById(R.id.chip_auth);
@@ -267,6 +270,11 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void setupListeners() {
+        toolbar.setOnMenuItemClickListener(item -> {
+            if (item.getItemId() != R.id.check_update) return false;
+            new UpdateDialog().show(getSupportFragmentManager(), "update");
+            return true;
+        });
         chipGame.setCloseIconContentDescription(getString(R.string.choose_game_title));
         chipAuth.setCloseIconContentDescription(getString(R.string.auth_title));
         chipGame.setOnClickListener(v -> chooseGame());
@@ -481,6 +489,7 @@ public final class MainActivity extends AppCompatActivity {
 
     private void updateControls() {
         boolean busy = isBusy();
+        toolbar.getMenu().findItem(R.id.check_update).setEnabled(!busy && !permissionPending);
         progress.setVisibility(busy ? View.VISIBLE : View.INVISIBLE);
         chipAuth.setEnabled(!busy && !permissionPending);
         chipGame.setEnabled(!busy && !permissionPending && !games.isEmpty());

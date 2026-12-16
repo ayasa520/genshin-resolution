@@ -1,5 +1,20 @@
 <resources>
     <string name="app_name">原神分辨率</string>
+    <string name="action_check_update">检查更新</string>
+    <string name="action_cancel_update">取消</string>
+    <string name="action_close_update">确定</string>
+    <string name="action_download_update">下载更新</string>
+    <string name="action_install_update">安装更新</string>
+    <string name="action_allow_install">前往设置</string>
+    <string name="action_retry_update">重试</string>
+    <string name="action_open_releases">发布页</string>
+    <string name="update_available">助手有新版本</string>
+    <string name="update_current">暂无可用更新</string>
+    <string name="update_downloading">下载助手更新</string>
+    <string name="update_ready">更新包已就绪</string>
+    <string name="update_permission">\n\n请在系统设置中允许本助手安装应用，返回后即可确认更新。</string>
+    <string name="update_error">无法更新助手</string>
+    <string name="update_open_failed">无法打开系统页面，请到 GitHub 发布页下载安装。</string>
 
     <string name="server_global">国际服</string>
     <string name="server_cn">官服</string>
