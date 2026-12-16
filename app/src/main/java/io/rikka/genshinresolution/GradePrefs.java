@@ -30,8 +30,8 @@ final class GradePrefs {
         String active = data.getString("globalPerfData");
         perf = new JSONObject(active);
         version = new JSONObject(data.getString("graphicsData")).getString("volatileVersion");
-        if (!version.matches("[A-Za-z0-9_]*Android7\\.2\\.0")) {
-            throw new IOException("当前画质配置不属于已适配的 Android 7.2.0");
+        if (!version.matches("[A-Za-z0-9_]*Android7\\.3\\.0")) {
+            throw new IOException("当前画质配置不属于已适配的 Android 7.3.0");
         }
         // Keep unrelated settings, including opaque JSON strings, byte-for-byte after URL decoding.
         String key = "\"globalPerfData\"";

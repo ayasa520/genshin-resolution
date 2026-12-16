@@ -18,14 +18,13 @@ public final class PixelWorker {
         if (uid != 0 && !shell) throw new IOException("需要 Root 或 Shizuku 授权");
         if (!GradeWorker.GAMES.contains(pkg) || !user.matches("[0-9]+")) throw new IOException("无效的游戏或用户");
         if (!Arrays.asList("status", "apply", "defaults", "restore", "applyOutput", "restoreOutput",
-                "repairAccess", "closeLegacy", OutputDiagnostics.ACTION).contains(action)) throw new IOException("未知操作");
+                "repairAccess", OutputDiagnostics.ACTION).contains(action)) throw new IOException("未知操作");
         boolean outputAction = action.equals("applyOutput") || action.equals("restoreOutput");
         boolean diagnostic = OutputDiagnostics.ACTION.equals(action);
-        if (shell && (outputAction || action.equals("repairAccess") || action.equals("closeLegacy")))
+        if (shell && (outputAction || action.equals("repairAccess")))
             throw new IOException("此操作需要 Root 或以 Root 启动的 Shizuku");
-        if (shell && !diagnostic && !action.equals("status") &&
-                !GradeWorker.command("sh", "-c", "pidof " + pkg + " || true").isEmpty())
-            throw new IOException("请先退出原神，再通过 Shizuku（ADB）写入或恢复 renderResolution");
+        if (!diagnostic && !action.equals("status") && !UnityOutput.processIds(pkg).isEmpty())
+            throw new IOException("请先退出原神，再修改或恢复分辨率");
         JSONObject result = new JSONObject().put("uid", uid);
         int gameUid = -1;
         String packages = GradeWorker.command("pm", "list", "packages", "--user", user, "-U", pkg);
@@ -44,7 +43,7 @@ public final class PixelWorker {
             }
         }
         try {
-            result.put("outputBudget", OutputBudget72.run(pkg, user, outputAction ? action : "status", width, height));
+            result.put("outputBudget", OutputBudget.run(pkg, user, outputAction ? action : "status", width, height));
         } catch (Exception e) {
             if (outputAction) throw e;
             android.util.Log.w("GenshinFileService", "outputBudget", e);
@@ -65,19 +64,13 @@ public final class PixelWorker {
         File home = new File("/data/user/" + user, "io.rikka.genshinresolution");
         boolean shell = Os.getuid() == 2000;
         File files = new File("/storage/emulated/" + user + "/Android/data/" + pkg, "files");
-        boolean legacy = !shell && RenderSession.active(home, pkg);
-        if (action.equals("closeLegacy")) {
-            RenderSession.close(home, files, pkg);
-            action = "status";
-            legacy = false;
-        }
         File media = shell ? files : new File("/data/media/" + user + "/Android/data/" + pkg, "files");
-        if (!new File(media, PerfTable72.PATH).isFile()) {
+        if (!new File(media, PerfTable.PATH).isFile()) {
             File[] volumes = new File(shell ? "/storage" : "/mnt/expand").listFiles();
             if (volumes != null) for (File volume : volumes) {
                 File candidate = shell ? new File(volume, "Android/data/" + pkg + "/files")
                         : new File(volume, "media/" + user + "/Android/data/" + pkg + "/files");
-                if (new File(candidate, PerfTable72.PATH).isFile()) { media = candidate; break; }
+                if (new File(candidate, PerfTable.PATH).isFile()) { media = candidate; break; }
             }
         }
         boolean lockBackup = suppliedBackup == null;
@@ -86,8 +79,8 @@ public final class PixelWorker {
             PixelFiles.State state = new PixelFiles(media, gameUid).run(action, width, height, fd, lockBackup);
             result.put("sizes", new JSONArray(state.sizes)).put("default", state.isDefault)
                     .put("restore", state.canRestore).put("changed", state.changed)
-                    .put("legacy", legacy).put("repairAccess", state.repairAccess)
-                    .put("sceneWritable", !shell || new File(media, PerfTable72.PATH).getParentFile().canWrite());
+                    .put("repairAccess", state.repairAccess)
+                    .put("sceneWritable", !shell || new File(media, PerfTable.PATH).getParentFile().canWrite());
         }
     }
 

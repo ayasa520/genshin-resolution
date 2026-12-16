@@ -1,5 +1,6 @@
 package io.rikka.genshinresolution;
 
+import android.os.ParcelFileDescriptor;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
@@ -8,26 +9,49 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.channels.FileLock;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import org.json.JSONObject;
 
-/** Backbuffer dimensions in the 7.2.0 ARM64 players (Global, Official CN, and Bilibili). */
-final class OutputBudget72 {
+/** Backbuffer dimensions in the ARM64 players. CN and Bilibili share a library. */
+final class OutputBudget {
     private static final int IMMEDIATE = 0xffff << 5;
     private record Size(int width, int height) {
         String pixels() { return width + " × " + height + " px"; }
     }
 
-    private record Site(long offset, int widthIndex, int heightIndex, int[] instructions) {
-        Size defaults() {
+    private interface Location {
+        Size defaults();
+        Size read(RandomAccessFile source) throws IOException;
+        void write(RandomAccessFile output, Size size) throws IOException;
+    }
+
+    private record Constant(long offset, Size defaults) implements Location {
+        @Override public Size read(RandomAccessFile source) throws IOException {
+            source.seek(offset);
+            int w = Integer.reverseBytes(source.readInt()), h = Integer.reverseBytes(source.readInt());
+            if (w < 1 || w > 65535 || h < 1 || h > 65535 || (long) w * h > Integer.MAX_VALUE)
+                throw new IOException("无法识别 Backbuffer Size 常量");
+            return new Size(w, h);
+        }
+
+        @Override public void write(RandomAccessFile output, Size size) throws IOException {
+            put(output, offset, size.width);
+            put(output, offset + 4, size.height);
+        }
+    }
+
+    private record Site(long offset, int widthIndex, int heightIndex, int[] instructions) implements Location {
+        @Override public Size defaults() {
             return new Size((instructions[widthIndex] & IMMEDIATE) >>> 5,
                     (instructions[heightIndex] & IMMEDIATE) >>> 5);
         }
 
-        Size read(RandomAccessFile source) throws IOException {
+        @Override public Size read(RandomAccessFile source) throws IOException {
             source.seek(offset);
             int width = 0, height = 0;
             for (int i = 0; i < instructions.length; i++) {
@@ -41,51 +65,50 @@ final class OutputBudget72 {
             return new Size(width, height);
         }
 
-        void write(RandomAccessFile output, Size size) throws IOException {
-            output.seek(offset + widthIndex * 4L);
-            output.writeInt(Integer.reverseBytes((instructions[widthIndex] & ~IMMEDIATE) | (size.width << 5)));
-            output.seek(offset + heightIndex * 4L);
-            output.writeInt(Integer.reverseBytes((instructions[heightIndex] & ~IMMEDIATE) | (size.height << 5)));
+        @Override public void write(RandomAccessFile output, Size size) throws IOException {
+            put(output, offset + widthIndex * 4L, (instructions[widthIndex] & ~IMMEDIATE) | (size.width << 5));
+            put(output, offset + heightIndex * 4L, (instructions[heightIndex] & ~IMMEDIATE) | (size.height << 5));
         }
     }
 
-    private record Profile(long libraryBytes, long standard, Site tablet, Site resolutionOld,
-                           long newArguments, long oldArguments) {
+    private record Arguments(long offset, int page, int load) {}
+
+    private record Profile(int[] afterLimits, Constant standard, Location tablet, Site resolutionOld,
+                           Arguments newArguments, Arguments oldArguments) {
         Settings defaults() {
-            return new Settings(new Size(1920, 1080), tablet.defaults(), resolutionOld.defaults(), null, null);
+            return new Settings(standard.defaults(), tablet.defaults(), resolutionOld.defaults(), null, null);
         }
     }
 
     private static final Profile GLOBAL = new Profile(
-            359775816L,
-            0x004a4c50L,
-            new Site(0x09684ef4L, 0, 2, new int[]{
-                    0xd2814008, 0x3dc31520, 0xf2c0b408, 0xf900097f,
-                    0xf801c168, 0xb900197f, 0x3d800160, 0xf84107fe
+            new int[]{1280, 720, 0x0a3d70a3, 0, 0, 2},
+            new Constant(0x004b8160L, new Size(1920, 1080)),
+            new Site(0x0ca48414L, 0, 2, new int[]{
+                    0xd2814008, 0x3dc05920, 0xf2c0b408, 0xf900097f,
+                    0xf801c168, 0xb900197f, 0x3d800160, 0xf84107fe, 0xd65f03c0
             }),
-            new Site(0x08a34fb0L, 2, 3, new int[]{
+            new Site(0x0dd7eaf4L, 2, 3, new int[]{
                     0xa9bf7ffe, 0x910023e0, 0x5280f001, 0x52808702,
-                    0x9478bfd2, 0xf94007e8, 0xb0066d69, 0x910d2129,
-                    0xb900113f, 0xa9007d28, 0xf84107fe, 0xd65f03c0
+                    0x94c6116d, 0xf94007e8, 0xf003fce9, 0x91028129,
+                    0xf900013f, 0xf800c128, 0xb900093f, 0xf84107fe, 0xd65f03c0
             }),
-            0x09683decL,
-            0x08a34d7cL
+            new Arguments(0x0ca49208L, 0xb00491c8, 0x39605508),
+            new Arguments(0x0dd7e8c0L, 0xf003f848, 0x394dd908)
     );
 
+    // The CN 7.3 initializer loads both limits with one LDR Q. Its remaining
+    // MOV/MOVK pair builds 1280 x 720 and must stay untouched.
     private static final Profile CN = new Profile(
-            359989320L,
-            0x004a5460L,
-            new Site(0x09454348L, 0, 2, new int[]{
-                    0xd2814008, 0x3dc11920, 0xf2c0b408, 0xb900217f,
-                    0xa9017d68, 0x3d800160, 0xf84107fe, 0xd65f03c0
-            }),
-            new Site(0x084d4388L, 2, 3, new int[]{
+            new int[]{0x3f800000, 0x3f000000, 0x3f800000, 0, 0, 0x3f800000},
+            new Constant(0x004b2848L, new Size(1920, 1080)),
+            new Constant(0x004b2840L, new Size(2560, 1440)),
+            new Site(0x0e8fa72cL, 2, 3, new int[]{
                     0xa9bf7ffe, 0x910023e0, 0x5280f001, 0x52808702,
-                    0x950cd0a7, 0xf94007e8, 0xb0069a09, 0x9116a129,
-                    0xb900113f, 0xa9007d28, 0xf84107fe, 0xd65f03c0
+                    0x9496cd2d, 0xf94007e8, 0x90039f69, 0x911d8129,
+                    0xf900013f, 0xf800c128, 0xb900093f, 0xf84107fe, 0xd65f03c0
             }),
-            0x09454378L,
-            0x084d4154L
+            new Arguments(0x0c850038L, 0xb0049fc8, 0x39631108),
+            new Arguments(0x0e8fa4f8L, 0xb0039d68, 0x39619508)
     );
 
     private static final int HEIGHT_FROM_ARGUMENT = 0x2a0103e2;
@@ -93,26 +116,49 @@ final class OutputBudget72 {
     private static final int HEIGHT_IMMEDIATE = 0x52800002;
     private static final int WIDTH_IMMEDIATE = 0x52800001;
 
-    private static Profile profileFor(long length) throws IOException {
-        if (length == GLOBAL.libraryBytes) return GLOBAL;
-        if (length == CN.libraryBytes) return CN;
-        throw new IOException("当前程序文件不属于已适配的 7.2 ARM64 版本");
+    private static IOException unsupported() {
+        return new IOException("当前程序库与已适配的 7.3.0 ARM64 结构不匹配");
+    }
+
+    // Match the ARM64 library by the words next to the limits, independent of its build ID.
+    private static Profile profileFor(RandomAccessFile source) throws IOException {
+        byte[] bytes = new byte[20];
+        source.readFully(bytes);
+        ByteBuffer header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        if (header.getInt(0) != 0x464c457f || header.get(4) != 2 || header.get(5) != 1
+                || header.getShort(16) != 3 || header.getShort(18) != 183) throw unsupported();
+        profiles:
+        for (Profile profile : new Profile[]{GLOBAL, CN}) {
+            source.seek(profile.standard.offset + 8);
+            for (int word : profile.afterLimits) {
+                if (Integer.reverseBytes(source.readInt()) != word) continue profiles;
+            }
+            return profile;
+        }
+        throw unsupported();
     }
 
     // Both backbuffer setters receive width and height in w0/w1 and forward them in w1/w2.
-    private static Size readArguments(RandomAccessFile source, long offset) throws IOException {
-        source.seek(offset);
+    private static Size readArguments(RandomAccessFile source, Arguments site) throws IOException {
+        source.seek(site.offset - 4);
+        if (Integer.reverseBytes(source.readInt()) != site.page) throw unsupported();
         int h = Integer.reverseBytes(source.readInt()), w = Integer.reverseBytes(source.readInt());
+        if (Integer.reverseBytes(source.readInt()) != site.load
+                || Integer.reverseBytes(source.readInt()) != 0x7100051f) throw unsupported();
         if (h == HEIGHT_FROM_ARGUMENT && w == WIDTH_FROM_ARGUMENT) return null;
         if ((h & ~IMMEDIATE) != HEIGHT_IMMEDIATE || (w & ~IMMEDIATE) != WIDTH_IMMEDIATE)
             throw new IOException("无法识别 Backbuffer Size 参数位置");
         return new Size((w & IMMEDIATE) >>> 5, (h & IMMEDIATE) >>> 5);
     }
 
-    private static void writeArguments(RandomAccessFile output, long offset, Size size) throws IOException {
+    private static void put(RandomAccessFile output, long offset, int value) throws IOException {
         output.seek(offset);
-        output.writeInt(Integer.reverseBytes(size == null ? HEIGHT_FROM_ARGUMENT : HEIGHT_IMMEDIATE | (size.height << 5)));
-        output.writeInt(Integer.reverseBytes(size == null ? WIDTH_FROM_ARGUMENT : WIDTH_IMMEDIATE | (size.width << 5)));
+        output.writeInt(Integer.reverseBytes(value));
+    }
+
+    private static void writeArguments(RandomAccessFile output, Arguments site, Size size) throws IOException {
+        put(output, site.offset, size == null ? HEIGHT_FROM_ARGUMENT : HEIGHT_IMMEDIATE | (size.height << 5));
+        put(output, site.offset + 4, size == null ? WIDTH_FROM_ARGUMENT : WIDTH_IMMEDIATE | (size.width << 5));
     }
 
     private record Settings(Size standard, Size tablet, Size resolutionOld, Size newArguments, Size oldArguments) {
@@ -131,23 +177,22 @@ final class OutputBudget72 {
 
     private static Reading read(File library) throws IOException {
         try (RandomAccessFile source = new RandomAccessFile(library, "r")) {
-            Profile profile = profileFor(source.length());
-            source.seek(profile.standard);
-            Size standard = new Size(Integer.reverseBytes(source.readInt()), Integer.reverseBytes(source.readInt()));
-            Settings settings = new Settings(standard, profile.tablet.read(source), profile.resolutionOld.read(source),
+            Profile profile = profileFor(source);
+            Settings settings = new Settings(profile.standard.read(source), profile.tablet.read(source),
+                    profile.resolutionOld.read(source),
                     readArguments(source, profile.newArguments), readArguments(source, profile.oldArguments));
+            Size standard = settings.standard;
+            if (!settings.equals(profile.defaults())
+                    && !settings.equals(target(profile, true, standard.width, standard.height))) throw unsupported();
             return new Reading(profile, settings);
         }
     }
 
     private static boolean isIncrementalInstall(File directory) throws Exception {
-        try {
-            String type = GradeWorker.command("/system/bin/stat", "-f", "-c", "%t", directory.getPath());
-            return type.equals("5346434e49"); // INCFS_MAGIC_NUMBER
-        } catch (IOException e) {
-            Log.w("GenshinFileService", "Unable to identify the installation filesystem", e);
-            return false;
-        }
+        // Inspect the parent: the file itself may be a bind from ordinary storage.
+        String type = GradeWorker.command("/system/bin/stat", "-f", "-c", "%t", directory.getPath());
+        if (!type.matches("[0-9a-fA-F]+")) throw new IOException("无法识别游戏安装文件系统");
+        return type.equalsIgnoreCase("5346434e49") || type.equalsIgnoreCase("46434e49");
     }
 
     private static boolean isAccessDenied(Exception error) {
@@ -164,17 +209,12 @@ final class OutputBudget72 {
     }
 
     private static void patch(File library, File temp, Reading before, Settings next) throws Exception {
-        try (InputStream source = Files.newInputStream(library.toPath())) {
-            Files.copy(source, temp.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        }
         Profile profile = before.profile;
-        Reading copied = read(temp);
-        if (copied.profile != profile || !before.settings.equals(copied.settings))
-            throw new IOException("程序文件已更新，请重新读取");
+        try (InputStream input = Files.newInputStream(library.toPath())) {
+            Files.copy(input, temp.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
         try (RandomAccessFile output = new RandomAccessFile(temp, "rw")) {
-            output.seek(profile.standard);
-            output.writeInt(Integer.reverseBytes(next.standard.width));
-            output.writeInt(Integer.reverseBytes(next.standard.height));
+            profile.standard.write(output, next.standard);
             profile.tablet.write(output, next.tablet);
             profile.resolutionOld.write(output, next.resolutionOld);
             writeArguments(output, profile.newArguments, next.newArguments);
@@ -194,7 +234,6 @@ final class OutputBudget72 {
             if (copies == null) return;
             try (RandomAccessFile guard = new RandomAccessFile(copies.lock, "rw");
                  FileLock lock = guard.getChannel().lock()) {
-                copies.migrateLegacy();
                 copies.cleanUnused(pkg);
             }
         } catch (IOException | ErrnoException e) {
@@ -202,48 +241,43 @@ final class OutputBudget72 {
         }
     }
 
-    private static JSONObject updateIncremental(String pkg, String user, File installed, boolean apply, int width,
-                                                int height) throws Exception {
+    private static JSONObject runIncremental(String pkg, File installed, String action, int width, int height)
+            throws Exception {
+        boolean inspect = action.equals("status");
         BackbufferMount mount = new BackbufferMount(installed);
-        BackbufferCopies copies = BackbufferCopies.open(true);
+        BackbufferCopies copies = BackbufferCopies.open(!inspect);
+        if (copies == null) return status(installed, true);
         try (RandomAccessFile guard = new RandomAccessFile(copies.lock, "rw");
              FileLock lock = guard.getChannel().lock()) {
-            // The installation and mount are shared by Android users. Keep migration,
-            // staging and cleanup under the same lock so no worker can collect a copy
-            // while another worker is preparing it or needs it for rollback.
-            copies.migrateLegacy();
-            copies.cleanUnused(pkg);
             File previous = mount.currentCopy(copies.forGame(pkg));
-            Reading before = read(mount.library);
-            if (!apply && previous == null) return before.settings.state(before.profile, false, true);
             try {
-                if (apply) {
-                    Settings next = target(before.profile, true, width, height);
-                    if (before.settings.equals(next)) return next.state(before.profile, false, true);
-                    File temp = copies.create(pkg);
-                    patch(mount.library, temp, before, next);
-                    Reading verified = mount.replace(previous, temp, () -> {
-                        Reading visible = readMountedLibrary(pkg, user, installed, mount);
-                        if (visible.profile != before.profile || !next.equals(visible.settings))
-                            throw new IOException("挂载后的 Backbuffer Size 与目标不一致");
-                        return visible;
-                    });
-                    return verified.settings.state(verified.profile, true, true);
+                if (inspect && previous == null) return status(installed, true);
+                if (action.equals("restoreOutput")) {
+                    mount.detach(previous);
+                    Reading base = read(mount.library);
+                    return base.settings.state(base.profile, previous != null, true);
                 }
-                Reading restored = mount.replace(previous, null, () -> readMountedLibrary(pkg, user, installed, mount));
-                return restored.settings.state(restored.profile, true, true);
+                try (ParcelFileDescriptor fd = mount.openOriginal(copies, previous)) {
+                    File original = new File("/proc/self/fd/" + fd.getFd());
+                    String prefix = BackbufferCopies.prefix(pkg, original);
+                    boolean stale = previous != null && !previous.getName().startsWith(prefix);
+                    if (inspect) {
+                        if (stale) return new JSONObject().put("incremental", true).put("stale", true);
+                        return status(installed, true);
+                    }
+                    Reading base = read(original);
+                    Settings next = target(base.profile, true, width, height);
+                    if (previous != null && !stale && read(mount.library).settings.equals(next))
+                        return next.state(base.profile, false, true);
+                    File temp = copies.create(prefix);
+                    patch(original, temp, base, next);
+                    mount.replace(previous, temp);
+                    return next.state(base.profile, true, true);
+                }
             } finally {
                 copies.cleanUnused(pkg);
             }
         }
-    }
-
-    private static Reading readMountedLibrary(String pkg, String user, File installed, BackbufferMount mount)
-            throws Exception {
-        // Package Manager does not take our lock and can switch code paths during
-        // the copy. Treat a mount at a retired installation path as a failed write.
-        if (!installed.equals(findLibrary(pkg, user))) throw new IOException("原神安装位置已更新，请重新读取");
-        return read(mount.library);
     }
 
     private static JSONObject updateFile(File library, boolean apply, int width, int height) throws Exception {
@@ -265,20 +299,15 @@ final class OutputBudget72 {
         }
     }
 
-    private static File findLibrary(String pkg, String user) throws Exception {
+    private static File requireLibrary(String pkg, String user) throws Exception {
         String listing = GradeWorker.command("pm", "path", "--user", user, pkg);
         for (String line : listing.split("\\R")) {
             if (line.startsWith("package:") && line.endsWith("/base.apk")) {
-                return new File(new File(line.substring(8)).getParentFile(), "lib/arm64/libyuanshen.so");
+                File library = new File(new File(line.substring(8)).getParentFile(), "lib/arm64/libyuanshen.so");
+                if (library.isFile()) return library;
             }
         }
-        return null;
-    }
-
-    private static File requireLibrary(String pkg, String user) throws Exception {
-        File library = findLibrary(pkg, user);
-        if (library == null || !library.isFile()) throw new IOException("安装目录中没有可编辑的 ARM64 程序文件");
-        return library;
+        throw new IOException("安装目录中没有可编辑的 ARM64 程序文件");
     }
 
     private static JSONObject status(File library, boolean incremental) throws Exception {
@@ -296,6 +325,7 @@ final class OutputBudget72 {
         File library = requireLibrary(pkg, user);
         boolean incremental = isIncrementalInstall(library.getParentFile());
         if (action.equals("status")) {
+            if (incremental && Os.getuid() == 0) return runIncremental(pkg, library, action, width, height);
             cleanOutputCopies(pkg);
             return status(library, incremental);
         }
@@ -307,7 +337,7 @@ final class OutputBudget72 {
             throw new IOException("未知的 Backbuffer Size 操作");
         }
         try {
-            if (incremental) return updateIncremental(pkg, user, library, apply, width, height);
+            if (incremental) return runIncremental(pkg, library, action, width, height);
             cleanOutputCopies(pkg);
             return updateFile(library, apply, width, height);
         } catch (IOException | ErrnoException e) {

@@ -1,9 +1,9 @@
 package io.rikka.genshinresolution;
 
+import android.os.ParcelFileDescriptor;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.StructStat;
-import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -29,11 +29,6 @@ final class BackbufferMount {
             }
             return new Mounts(targets, sources);
         }
-    }
-
-    @FunctionalInterface
-    interface Readback<T> {
-        T read() throws Exception;
     }
 
     private final File installed;
@@ -71,70 +66,45 @@ final class BackbufferMount {
         throw new IOException("原神的程序库已被其他工具挂载，请先解除该挂载");
     }
 
-    private void requireVisible(File expected) throws IOException, ErrnoException {
-        StructStat visible = Os.stat(library.getPath());
-        boolean mounted = isMounted();
-        if (expected != null) {
-            if (mounted && sameFile(visible, Os.lstat(expected.getPath()))) return;
-        } else if (!mounted && visible.st_dev == Os.stat(library.getParent()).st_dev) {
-            return;
-        }
-        String source = expected == null ? "原始程序库" : expected.getPath();
-        throw new IOException("原神程序库挂载校验失败，目标：" + installed + "，预期来源：" + source
-                + "，实际设备号/inode：" + visible.st_dev + "/" + visible.st_ino);
-    }
-
-    private void bind(File source) throws Exception {
+    private static void bind(File source, File destination) throws Exception {
         GradeWorker.command("/system/bin/nsenter", "-t", "1", "-m", "--",
-                "/system/bin/mount", "-o", "bind", source.getPath(), installed.getPath());
+                "/system/bin/mount", "-o", "bind", source.getPath(), destination.getPath());
     }
 
-    private void unmount() throws Exception {
-        // A running game can keep its existing library mapping until it restarts.
+    private static void unmount(File destination) throws Exception {
         GradeWorker.command("/system/bin/nsenter", "-t", "1", "-m", "--",
-                "/system/bin/umount", "-l", installed.getPath());
+                "/system/bin/umount", "-l", destination.getPath());
     }
 
-    <T> T replace(File previous, File next, Readback<T> readback) throws Exception {
-        requireVisible(previous);
+    void detach(File previous) throws Exception {
+        if (previous != null) unmount(installed);
+    }
+
+    ParcelFileDescriptor openOriginal(BackbufferCopies copies, File previous) throws Exception {
+        if (previous == null) return ParcelFileDescriptor.open(library, ParcelFileDescriptor.MODE_READ_ONLY);
+        // A non-recursive directory bind exposes the IncFS inode underneath the
+        // mounted copy. Hold that inode open and detach the directory BEFORE
+        // binding anything else: IncFS propagates child mounts between peers.
+        File view = copies.newView();
         try {
-            if (previous != null) {
-                unmount();
-                requireVisible(null);
-            }
-            if (next != null) bind(next);
-
-            // A successful command only confirms the syscall. Verify the mount and read
-            // the actual library through PID 1's view before committing the new state.
-            requireVisible(next);
-            T result = readback.read();
-            requireVisible(next);
-            return result;
-        } catch (Exception failure) {
+            bind(installed.getParentFile(), view);
             try {
-                rollback(previous, next);
-            } catch (Exception rollback) {
-                failure.addSuppressed(rollback);
-                Log.e("GenshinFileService", "Backbuffer mount rollback failed for " + installed, failure);
-                throw new IOException("操作失败，且无法恢复之前的程序库挂载：" + failure.getMessage(), failure);
+                File source = new File(view, installed.getName());
+                if (Os.stat(source.getPath()).st_dev != Os.stat(library.getParent()).st_dev)
+                    throw new IOException("无法读取增量安装的原始程序库");
+                return ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY);
+            } finally {
+                unmount(view);
             }
-            throw failure;
+        } finally {
+            Files.deleteIfExists(view.toPath());
         }
     }
 
-    private void rollback(File previous, File next) throws Exception {
-        StructStat visible = Os.stat(library.getPath());
-        if (isMounted()) {
-            if (previous != null && sameFile(visible, Os.lstat(previous.getPath()))) return;
-            // Another tool may have changed the target while we were working. Only
-            // detach a mount when we can identify it as the one from this transaction.
-            requireVisible(next);
-            unmount();
-        }
-        requireVisible(null);
-        if (previous != null) {
-            bind(previous);
-            requireVisible(previous);
-        }
+    void replace(File previous, File next) throws Exception {
+        detach(previous);
+        bind(next, installed);
+        if (!sameFile(Os.stat(library.getPath()), Os.stat(next.getPath())))
+            throw new IOException("输出分辨率副本挂载未生效");
     }
 }

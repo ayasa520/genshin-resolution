@@ -33,7 +33,7 @@ final class OutputDiagnostics {
         try {
             // Ordinary status reads can reclaim unused patch copies. Reporting should
             // observe the installed values without modifying the game's mount or files.
-            section(report, "Installed Backbuffer settings", OutputBudget72.inspect(game, user).toString(2));
+            section(report, "Installed Backbuffer settings", OutputBudget.inspect(game, user).toString(2));
         } catch (InterruptedException e) {
             throw e;
         } catch (Exception e) {

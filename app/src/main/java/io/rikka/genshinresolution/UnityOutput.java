@@ -19,8 +19,12 @@ final class UnityOutput {
             "(?:Calculate backbuffer size, display = [0-9]+x[0-9]+, screen = |Use display size as backbuffer size, )(\\d+)x(\\d+)"
             + "|Vulkan AdjustPrimarySwapChain:[^\\n]*?w: (\\d+), h: (\\d+)");
 
+    static String processIds(String game) throws Exception {
+        return GradeWorker.command("sh", "-c", "pidof \"$1\" || [ \"$?\" -eq 1 ]", "pidof", game);
+    }
+
     static List<String> gamePids(String game, int uid) throws Exception {
-        String listing = GradeWorker.command("sh", "-c", "pidof \"$1\" || [ \"$?\" -eq 1 ]", "pidof", game);
+        String listing = processIds(game);
         List<String> pids = new ArrayList<>();
         for (String pid : listing.split("\\s+")) {
             if (!pid.matches("[0-9]+")) continue;

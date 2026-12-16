@@ -20,21 +20,22 @@ import java.util.Set;
 
 final class PixelFiles {
     private final File asset;
-    private final File retained;
+    private final File retained, temp;
     private final int gameUid;
     private final boolean shell;
 
     PixelFiles(File gameFiles, int gameUid) {
         this.gameUid = gameUid;
         shell = Os.getuid() == 2000;
-        asset = new File(gameFiles, PerfTable72.PATH);
-        retained = new File(asset.getParentFile(), ".genshin-resolution.24230448.original");
+        asset = new File(gameFiles, PerfTable.PATH);
+        temp = new File(asset.getParentFile(), ".genshin-resolution.tmp");
+        retained = new File(asset.getParentFile(), ".genshin-resolution.7.3.24230448.original");
     }
 
     static final class State {
         final Set<String> sizes;
         final boolean canRestore, changed, isDefault, repairAccess;
-        State(PerfTable72 table, boolean canRestore, boolean changed, boolean repairAccess) throws IOException {
+        State(PerfTable table, boolean canRestore, boolean changed, boolean repairAccess) throws IOException {
             sizes = table.sizes();
             isDefault = table.isDefault();
             this.canRestore = canRestore;
@@ -43,12 +44,10 @@ final class PixelFiles {
         }
     }
 
-    private byte[] packet(File file, PerfTable72.Profile profile) throws IOException {
-        if (!file.isFile()) throw new IOException("未找到支持的 7.2 游戏资源，请确认已下载游戏数据");
-        if (file.length() != profile.archive()) throw new IOException("游戏资源版本不匹配");
-        byte[] bytes = new byte[profile.packet()];
+    private static byte[] packet(File file, long offset) throws IOException {
+        byte[] bytes = new byte[PerfTable.EDIT_BYTES];
         try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
-            input.seek(profile.offset());
+            input.seek(offset);
             input.readFully(bytes);
         }
         return bytes;
@@ -64,8 +63,9 @@ final class PixelFiles {
         }
     }
 
-    private File referenceForAccess() throws ErrnoException {
-        if (Os.stat(asset.getPath()).st_uid != 0) return asset;
+    private File referenceForAccess(boolean hasOriginal) throws ErrnoException {
+        int owner = Os.stat(asset.getPath()).st_uid;
+        if (owner != 0 && (owner != 2000 || hasOriginal)) return asset;
         File[] neighbors = asset.getParentFile().listFiles((dir, name) -> name.endsWith(".blk"));
         if (neighbors != null) for (File neighbor : neighbors) {
             if (Os.stat(neighbor.getPath()).st_uid == gameUid) return neighbor;
@@ -98,58 +98,71 @@ final class PixelFiles {
     }
 
     private State runLocked(String action, int width, int height, FileDescriptor fd) throws Exception {
-        // Recover a shell service interrupted between retaining the game inode and installing its copy.
-        if (!asset.exists() && retained.isFile()) Os.rename(retained.getPath(), asset.getPath());
-        if (!asset.isFile()) throw new IOException("未找到支持的 7.2 游戏资源，请确认已下载游戏数据");
-        PerfTable72.Profile profile = PerfTable72.Profile.forArchive(asset.length());
-        long stamp = asset.lastModified();
-        byte[] before = packet(asset, profile);
-        PerfTable72 table = new PerfTable72(profile, before);
-        byte[] backup = PixelBackup.read(fd, before);
-        File reference = shell ? asset : referenceForAccess();
+        PerfTable table = PerfTable.open(asset);
+        byte[] before = table.packet();
+        // A freshly delivered default table supersedes any previous edit. The
+        // server can even repack just these tokens, leaving the outer hash intact.
+        boolean stock = table.isDefault();
+        byte[] backup = stock ? null : PixelBackup.read(fd, asset, table);
+        PerfTable saved = backup == null ? null : table.withPacket(backup);
+        if (saved != null && !table.matchesOutsideTable(saved))
+            throw new IOException("备份与当前资源不匹配，未写入");
+        // An update can replace the game file without removing our hidden copy,
+        // even when old and new archives have exactly the same length.
+        boolean hasOriginal = !stock && retained.isFile() && retained.length() == asset.length();
+        File reference = shell ? asset : referenceForAccess(hasOriginal);
         boolean repair = !reference.equals(asset);
-        if (action.equals("status")) return new State(table, backup != null, false, repair);
+        if (action.equals("status")) return new State(table, saved != null, false, repair);
         if (action.equals("repairAccess")) {
-            if (repair) commit(profile, before, before, stamp, reference, false);
-            return new State(table, backup != null, repair, false);
+            if (repair) commit(table.offset, before, reference, false, hasOriginal);
+            return new State(table, saved != null, repair, false);
         }
         boolean restore = action.equals("restore");
-        boolean defaults = action.equals("defaults");
-        boolean resetting = restore || defaults;
-        if (!resetting && !action.equals("apply")) throw new IOException("未知的文件操作");
-        if (backup != null && !table.matchesOutsideTable(new PerfTable72(profile, backup)))
-            throw new IOException("游戏资源已变化，与备份不属于同一份配置");
-        if (restore && backup == null) throw new IOException("还没有可恢复的修改");
-        byte[] after;
+        boolean resetting = restore || action.equals("defaults");
+        PerfTable result;
         if (restore) {
-            after = backup;
-        } else if (defaults) {
-            after = backup != null && new PerfTable72(profile, backup).isDefault()
-                    ? backup : table.defaults(loadLayout(profile.defaultLayout()));
+            if (saved == null) throw new IOException("当前游戏资源没有可恢复的修改");
+            result = saved;
+        } else if (resetting) {
+            result = saved != null && saved.isDefault() ? saved : table.defaults(loadLayout(PerfTable.DEFAULT));
+        } else if (action.equals("apply")) {
+            result = table.resize(width, height, loadLayout(PerfTable.RESIZE));
         } else {
-            after = table.resize(width, height, loadLayout(profile.resizeLayout()));
+            throw new IOException("未知的文件操作");
         }
+        byte[] after = result.packet();
         boolean changed = !Arrays.equals(before, after);
-        if (changed || repair || resetting && retained.exists()) {
-            boolean firstEdit = !resetting && changed && backup == null;
-            if (firstEdit) {
-                PixelBackup.store(fd, before);
-                backup = before;
+        if (changed || repair || resetting && hasOriginal) {
+            if (!resetting && changed && saved == null) {
+                PixelBackup.store(fd, asset, table);
+                saved = table;
             }
-            try {
-                commit(profile, before, after, stamp, reference, resetting);
-            } catch (IOException | ErrnoException e) {
-                if (firstEdit && asset.exists() && Arrays.equals(packet(asset, profile), before))
-                    PixelBackup.store(fd, new byte[0]);
-                throw e;
-            }
+            commit(table.offset, after, reference, resetting, hasOriginal);
         }
-        if (resetting) PixelBackup.store(fd, new byte[0]);
-        return new State(new PerfTable72(profile, after), !resetting && backup != null, changed, false);
+        if (resetting) {
+            PixelBackup.clear(fd);
+            Files.deleteIfExists(retained.toPath());
+        }
+        return new State(result, !resetting && saved != null, changed, false);
     }
 
     private void move(File from, File to) throws IOException {
         Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    // Shell cannot chown a new file back to the game. Keep the original
+    // inode even for root edits so another authorization can restore it.
+    private boolean linkOriginal() throws ErrnoException {
+        if (shell || retained.exists()) return false;
+        try {
+            Os.link(asset.getPath(), retained.getPath());
+            return true;
+        } catch (ErrnoException e) {
+            // Some storage providers only allow renaming.
+            if (e.errno == OsConstants.EPERM || e.errno == OsConstants.EACCES
+                    || e.errno == OsConstants.EOPNOTSUPP || e.errno == OsConstants.EXDEV) return false;
+            throw e;
+        }
     }
 
     private static boolean sameBytes(File a, File b) throws IOException {
@@ -169,21 +182,23 @@ final class PixelFiles {
         }
     }
 
-    private void commit(PerfTable72.Profile profile, byte[] before, byte[] after, long stamp, File reference,
-                        boolean restore) throws IOException, ErrnoException {
-        File temp = new File(asset.getParentFile(), ".genshin-resolution.tmp");
+    private void commit(long offset, byte[] after, File reference, boolean restore,
+                        boolean originalAvailable) throws IOException, ErrnoException {
         try {
-            try (java.io.InputStream source = Files.newInputStream(asset.toPath())) {
+            try (InputStream source = Files.newInputStream(asset.toPath())) {
                 Files.copy(source, temp.toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
-            if (!Arrays.equals(packet(temp, profile), before)) throw new IOException("游戏正在更新资源，请稍后重试");
             try (RandomAccessFile output = new RandomAccessFile(temp, "rw")) {
-                output.seek(profile.offset());
+                output.seek(offset);
                 output.write(after);
                 output.getFD().sync();
             }
-            if (!Arrays.equals(packet(temp, profile), after)) throw new IOException("写入的分辨率表与目标不一致");
-            File access = retained.isFile() ? retained : reference;
+            if (!Arrays.equals(packet(temp, offset), after)) throw new IOException("写入的分辨率表与目标不一致");
+            if (restore && originalAvailable && sameBytes(temp, retained)) {
+                move(retained, asset);
+                return;
+            }
+            File access = originalAvailable ? retained : reference;
             if (shell) {
                 StructStat attributes = Os.stat(access.getPath());
                 int mode = attributes.st_mode & 0777;
@@ -204,20 +219,16 @@ final class PixelFiles {
             } else {
                 copyAccess(access, temp);
             }
-            if (asset.lastModified() != stamp || !Arrays.equals(packet(asset, profile), before))
-                throw new IOException("游戏正在更新资源，请稍后重试");
-            if (restore && retained.isFile() && sameBytes(temp, retained)) {
-                move(retained, asset);
-                return;
-            }
-            if (shell && !retained.exists()) move(asset, retained);
+            boolean retain = !restore && reference.equals(asset) && !originalAvailable;
+            boolean linked = retain && linkOriginal();
+            if (retain && !linked) move(asset, retained);
             try {
                 move(temp, asset);
             } catch (IOException e) {
-                if (!asset.exists() && retained.isFile()) move(retained, asset);
+                if (linked) Files.deleteIfExists(retained.toPath());
+                else if (retain && !asset.exists()) move(retained, asset);
                 throw e;
             }
-            if (restore) Files.deleteIfExists(retained.toPath());
         } finally {
             Files.deleteIfExists(temp.toPath());
         }

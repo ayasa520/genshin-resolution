@@ -8,13 +8,16 @@ import android.system.StructStat;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.IOException;
-import java.nio.channels.FileLock;
+import java.io.RandomAccessFile;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.util.Arrays;
 
 /** Both authorization methods lock the same app-private backup inode. */
 final class PixelBackup {
     static ParcelFileDescriptor open(File home, String game) throws Exception {
-        File state = new File(home, "renderResolution-" + game + ".bak");
+        File state = new File(home, "renderResolution-7.3-" + game + ".bak");
         FileDescriptor created = null;
         try {
             // SELinux denies file:link on app_data_file to untrusted_app; create atomically with O_EXCL.
@@ -26,18 +29,6 @@ final class PixelBackup {
         if (created != null) {
             try {
                 if (Os.getuid() == 0) applyPrivateAccess(home, state);
-                File old = new File(home, "pixel-backups/" + game + "/24230448.original");
-                if (old.isFile()) {
-                    try (ParcelFileDescriptor.AutoCloseOutputStream lockStream =
-                                 new ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(created));
-                         FileLock ignored = lockStream.getChannel().lock()) {
-                        byte[] previous = Files.readAllBytes(old.toPath());
-                        new PerfTable72(PerfTable72.Profile.forPacket(previous.length), previous);
-                        store(created, previous);
-                    } catch (java.nio.file.NoSuchFileException ignored) {
-                        // No outstanding edit from version 0.7.
-                    }
-                }
                 return ParcelFileDescriptor.dup(created);
             } catch (Exception e) {
                 Files.deleteIfExists(state.toPath());
@@ -64,10 +55,30 @@ final class PixelBackup {
         Os.setxattr(target.getPath(), "security.selinux", context, 0);
     }
 
-    static byte[] read(FileDescriptor fd, byte[] installed) throws Exception {
+    // The file identity belongs only to this backup. It is never compared
+    // against a list of known game versions. Exclude just the editable tokens.
+    private static final int DIGEST = 32;
+
+    private static byte[] identity(File file, long offset) throws Exception {
+        MessageDigest hash = MessageDigest.getInstance("SHA-256");
+        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+            hash.update(ByteBuffer.allocate(16).putLong(input.length()).putLong(offset).array());
+            byte[] buf = new byte[256 * 1024];
+            for (long left = offset; left > 0;) {
+                int count = (int) Math.min(buf.length, left);
+                input.readFully(buf, 0, count);
+                hash.update(buf, 0, count);
+                left -= count;
+            }
+            input.seek(offset + PerfTable.EDIT_BYTES);
+            for (int n; (n = input.read(buf)) > 0;) hash.update(buf, 0, n);
+        }
+        return hash.digest();
+    }
+
+    static byte[] read(FileDescriptor fd, File asset, PerfTable table) throws Exception {
         long size = Os.fstat(fd).st_size;
-        if (size == 0) return null;
-        if (size > installed.length) throw new IOException("3D 渲染分辨率备份长度不匹配");
+        if (size != DIGEST + PerfTable.EDIT_BYTES) return null;
         byte[] bytes = new byte[(int) size];
         int pos = 0;
         while (pos < bytes.length) {
@@ -75,24 +86,25 @@ final class PixelBackup {
             if (n <= 0) throw new IOException("无法读取 3D 渲染分辨率备份");
             pos += n;
         }
-        if (size < installed.length) {
-            // Writes to the game start only after a complete, synced backup.
-            if (!java.util.Arrays.equals(bytes, 0, pos, installed, 0, pos))
-                throw new IOException("备份不完整，且游戏资源已变化");
-            store(fd, new byte[0]);
-            return null;
-        }
-        return bytes;
+        if (!Arrays.equals(bytes, 0, DIGEST, identity(asset, table.offset), 0, DIGEST)) return null;
+        return Arrays.copyOfRange(bytes, DIGEST, bytes.length);
     }
 
-    static void store(FileDescriptor fd, byte[] bytes) throws Exception {
+    static void store(FileDescriptor fd, File asset, PerfTable table) throws Exception {
+        byte[] bytes = ByteBuffer.allocate(DIGEST + PerfTable.EDIT_BYTES)
+                .put(identity(asset, table.offset)).put(table.packet()).array();
+        Os.ftruncate(fd, 0);
         int pos = 0;
         while (pos < bytes.length) {
             int n = Os.pwrite(fd, bytes, pos, bytes.length - pos, pos);
             if (n <= 0) throw new IOException("无法保存 renderResolution 备份");
             pos += n;
         }
-        Os.ftruncate(fd, bytes.length);
+        Os.fsync(fd);
+    }
+
+    static void clear(FileDescriptor fd) throws ErrnoException {
+        Os.ftruncate(fd, 0);
         Os.fsync(fd);
     }
 }

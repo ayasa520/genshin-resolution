@@ -242,52 +242,6 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <!-- Conditional Legacy Layer Banner -->
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/banner_legacy"
-                style="@style/Widget.Material3.CardView.Filled"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                android:visibility="gone"
-                app:cardBackgroundColor="?attr/colorTertiaryContainer"
-                app:cardCornerRadius="20dp"
-                app:cardElevation="0dp"
-                app:strokeWidth="0dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingStart="16dp"
-                    android:paddingTop="10dp"
-                    android:paddingEnd="10dp"
-                    android:paddingBottom="10dp">
-
-                    <com.google.android.material.textview.MaterialTextView
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="8dp"
-                        android:layout_weight="1"
-                        android:drawablePadding="12dp"
-                        android:gravity="center_vertical"
-                        android:text="@string/banner_legacy_text"
-                        android:textAppearance="@style/TextAppearance.Material3.BodySmall"
-                        android:textColor="?attr/colorOnTertiaryContainer"
-                        app:drawableStartCompat="@drawable/ic_warning"
-                        app:drawableTint="?attr/colorOnTertiaryContainer" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btn_legacy"
-                        style="@style/Widget.Material3.Button.TextButton"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/banner_legacy_action"
-                        android:textColor="?attr/colorOnTertiaryContainer" />
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
             <!-- Main Control Cards (Vertical on compact, Side-by-Side on wide) -->
             <LinearLayout
                 android:id="@+id/cards_container"

@@ -7,7 +7,10 @@ import android.system.StructStat;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.util.Base64;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -15,8 +18,6 @@ import java.util.Set;
 final class BackbufferCopies {
     private static final File PARENT = BackbufferMount.inInitNamespace(new File("/data/local"));
     private static final File DIRECTORY = new File(PARENT, "io.rikka.genshinresolution");
-    private static final File LEGACY = new File(PARENT, "tmp/io.rikka.genshinresolution");
-    private static final File MIGRATED = new File(DIRECTORY, "legacy");
     private static final String TAG = "GenshinFileService";
 
     final File lock = new File(DIRECTORY, "mounts.lock");
@@ -24,8 +25,7 @@ final class BackbufferCopies {
     private BackbufferCopies() {}
 
     static BackbufferCopies open(boolean create) throws IOException, ErrnoException {
-        if (!create && statIfPresent(DIRECTORY) == null && !isPrivateDirectory(statIfPresent(LEGACY)))
-            return null;
+        if (!create && statIfPresent(DIRECTORY) == null) return null;
         StructStat parent = Os.lstat(PARENT.getPath());
         if (!OsConstants.S_ISDIR(parent.st_mode) || parent.st_uid != 0 || (parent.st_mode & 0022) != 0)
             throw unsafeDirectory(PARENT);
@@ -56,38 +56,32 @@ final class BackbufferCopies {
                 && (stat.st_mode & 07777) == 0700;
     }
 
-    void migrateLegacy() {
-        try {
-            if (statIfPresent(MIGRATED) != null || !isPrivateDirectory(statIfPresent(LEGACY))) return;
-            // Move the directory itself into the protected parent before opening any
-            // entries. The shell can rename entries in /data/local/tmp, so validate
-            // the moved directory again after the rename. Active binds keep their inode.
-            Os.rename(LEGACY.getPath(), MIGRATED.getPath());
-            if (!isPrivateDirectory(Os.lstat(MIGRATED.getPath()))) throw unsafeDirectory(MIGRATED);
-        } catch (IOException | ErrnoException e) {
-            Log.w(TAG, "Could not migrate the old Backbuffer copy directory", e);
-        }
-    }
-
-    private static void listCopies(File directory, String game, List<File> copies)
-            throws IOException, ErrnoException {
-        File[] entries = directory.listFiles((dir, name) -> name.startsWith(game + "-") && name.endsWith(".so"));
-        if (entries == null) throw new IOException("读取输出分辨率副本目录失败：" + directory);
-        for (File entry : entries) {
-            StructStat stat = statIfPresent(entry);
-            if (stat != null && OsConstants.S_ISREG(stat.st_mode)) copies.add(entry);
-        }
-    }
-
     List<File> forGame(String game) throws IOException, ErrnoException {
         List<File> copies = new ArrayList<>();
-        listCopies(DIRECTORY, game, copies);
-        if (isPrivateDirectory(statIfPresent(MIGRATED))) listCopies(MIGRATED, game, copies);
+        File[] entries = DIRECTORY.listFiles((dir, name) -> name.startsWith(game + "-") && name.endsWith(".so"));
+        if (entries == null) throw new IOException("读取输出分辨率副本目录失败");
+        for (File entry : entries) {
+            if (OsConstants.S_ISREG(Os.lstat(entry.getPath()).st_mode)) copies.add(entry);
+        }
         return copies;
     }
 
-    File create(String game) throws IOException {
-        return File.createTempFile(game + "-", ".so", DIRECTORY);
+    // The digest identifies the installed library, not a fixed list of supported builds.
+    static String prefix(String game, File original) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (InputStream input = Files.newInputStream(original.toPath())) {
+            byte[] buffer = new byte[256 * 1024];
+            for (int n; (n = input.read(buffer)) > 0;) digest.update(buffer, 0, n);
+        }
+        return game + "-" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest()) + "-";
+    }
+
+    File create(String prefix) throws IOException {
+        return File.createTempFile(prefix, ".so", DIRECTORY);
+    }
+
+    File newView() throws IOException {
+        return Files.createTempDirectory(DIRECTORY.toPath(), "original-").toFile();
     }
 
     void cleanUnused(String game) {

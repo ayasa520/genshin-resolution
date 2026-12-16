@@ -50,7 +50,10 @@ def main():
         fields = ["app_process", "/system/bin", HELPER + ".GradeWorker", pkg, user, args.action]
         if args.action == "apply":
             fields.append(str(args.grade))
-        raw = shell("su", "-c", "CLASSPATH=" + shlex.quote(apk) + " " + shlex.join(fields))
+        su = shell("sh", "-c", "command -v su || { test -x /sbin/su && echo /sbin/su; } || true")
+        if not su:
+            raise RuntimeError("未找到 su，请检查 ADB 的 Root 授权")
+        raw = shell(su, "-c", "CLASSPATH=" + shlex.quote(apk) + " " + shlex.join(fields))
         line = next((s for s in raw.splitlines() if s.startswith("GENSHIN_RESULT ")), None)
         if not line:
             raise RuntimeError("Root 文件助手未返回结果，请检查 ADB 的 Root 授权")

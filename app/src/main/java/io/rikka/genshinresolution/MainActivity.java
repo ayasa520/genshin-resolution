@@ -49,7 +49,7 @@ import java.util.Locale;
 
 public final class MainActivity extends AppCompatActivity {
     private static final int REQUEST_SHIZUKU = 81;
-    private static final String SUPPORTED_VERSION = "7.2.0";
+    private static final String SUPPORTED_VERSION = "7.3.0";
     private static final String ROOT_STARTED = "GENSHIN_ROOT_OK";
 
     private final List<String> games = new ArrayList<>();
@@ -61,8 +61,8 @@ public final class MainActivity extends AppCompatActivity {
     private LinearProgressIndicator progress;
     private Chip chipGame, chipAuth;
     private TextView textOutputLabel, textOutputValue, textGrade, textBannerVersion;
-    private View bannerVersion, bannerRepair, bannerLegacy;
-    private MaterialButton btnRead, btnRepair, btnLegacy, btnOutputDiagnostics;
+    private View bannerVersion, bannerRepair;
+    private MaterialButton btnRead, btnRepair, btnOutputDiagnostics;
 
     private ViewGroup cardScene, cardBackbuffer;
     private TextView textSceneStatus, textSceneDetails, noticeSceneReadonly;
@@ -141,6 +141,9 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void detectGames() {
+        games.clear();
+        versions.clear();
+        labels.clear();
         int[] serverNames = {R.string.server_global, R.string.server_cn, R.string.server_bilibili};
         for (int i = 0; i < GradeWorker.GAMES.size(); i++) {
             String candidate = GradeWorker.GAMES.get(i);
@@ -152,6 +155,26 @@ public final class MainActivity extends AppCompatActivity {
                 labels.add(getString(R.string.game_label_format, getString(serverNames[i]), version));
             } catch (PackageManager.NameNotFoundException ignored) {}
         }
+    }
+
+    // A game can be upgraded or installed while the helper is in the background.
+    // Keep unsaved input when only a different server changed.
+    private void refreshGames() {
+        int previous = games.indexOf(pkg);
+        String version = previous < 0 ? null : versions.get(previous);
+        detectGames();
+        int current = games.indexOf(pkg);
+        if (current < 0 || !versions.get(current).equals(version)) {
+            select(games.isEmpty() ? -1 : Math.max(0, current));
+        } else {
+            chipGame.setCloseIconVisible(games.size() > 1);
+            updateControls();
+        }
+    }
+
+    @Override protected void onRestart() {
+        super.onRestart();
+        if (!isBusy() && !permissionPending) refreshGames();
     }
 
     private void bindViews() {
@@ -169,8 +192,6 @@ public final class MainActivity extends AppCompatActivity {
         textBannerVersion = findViewById(R.id.text_banner_version);
         bannerRepair = findViewById(R.id.banner_repair);
         btnRepair = findViewById(R.id.btn_repair);
-        bannerLegacy = findViewById(R.id.banner_legacy);
-        btnLegacy = findViewById(R.id.btn_legacy);
 
         cardScene = findViewById(R.id.card_scene);
         textSceneStatus = findViewById(R.id.text_scene_status);
@@ -254,7 +275,6 @@ public final class MainActivity extends AppCompatActivity {
         chipAuth.setOnCloseIconClickListener(v -> chooseAuth());
         btnRead.setOnClickListener(v -> run("status"));
         btnRepair.setOnClickListener(v -> run("repairAccess"));
-        btnLegacy.setOnClickListener(v -> run("closeLegacy"));
         btnOutputDiagnostics.setOnClickListener(v -> openOutputDiagnostics());
 
         btnSceneDetailsToggle.setOnClickListener(v -> {
@@ -427,7 +447,6 @@ public final class MainActivity extends AppCompatActivity {
         outputInput.clearErrors();
 
         bannerRepair.setVisibility(View.GONE);
-        bannerLegacy.setVisibility(View.GONE);
         getPreferences(MODE_PRIVATE).edit().putString("game", pkg).apply();
         updateControls();
     }
@@ -470,7 +489,6 @@ public final class MainActivity extends AppCompatActivity {
         sceneInput.enable(sceneReady, !sceneReadOnly, !sceneDefault);
         outputInput.enable(outputReady, !shellReadOnly, !outputDefault);
         btnRepair.setEnabled(!busy);
-        btnLegacy.setEnabled(!busy);
         OutputDiagnosticsSession.State diagnostic = diagnostics.current();
         btnOutputDiagnostics.setEnabled(!busy && !permissionPending && !pkg.isEmpty());
         btnOutputDiagnostics.setText(diagnostic.running() ? R.string.action_collecting_diagnostics
@@ -594,7 +612,9 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void run(String action) {
-        if (isBusy() || permissionPending || pkg.isEmpty()) return;
+        if (isBusy() || permissionPending) return;
+        if (action.equals("status")) refreshGames();
+        if (pkg.isEmpty()) return;
         boolean collect = OutputDiagnostics.ACTION.equals(action);
         if (useShizuku) {
             try {
@@ -745,7 +765,7 @@ public final class MainActivity extends AppCompatActivity {
     private static Process startSu(Context context, String command) throws IOException {
         IOException firstError = null;
         IOException lastError = null;
-        for (String binary : new String[]{"su", "/system/bin/su"}) {
+        for (String binary : new String[]{"su", "/system/bin/su", "/sbin/su"}) {
             try {
                 return new ProcessBuilder(binary, "-c", command).redirectErrorStream(true).start();
             } catch (IOException e) {
@@ -832,9 +852,15 @@ public final class MainActivity extends AppCompatActivity {
 
         JSONObject values = result.optJSONObject("outputBudget");
         outputReady = values != null;
-        outputDefault = outputReady && values.optBoolean("default");
+        boolean stale = outputReady && values.optBoolean("stale");
+        outputDefault = outputReady && !stale && values.optBoolean("default");
         outputIncremental = outputReady && values.optBoolean("incremental");
-        if (outputReady) {
+        if (stale) {
+            setStatusText(textBackbufferStatus, getString(R.string.backbuffer_stale), false, true);
+            btnBackbufferDetailsToggle.setVisibility(View.GONE);
+            backbufferDetailsBody.setVisibility(View.GONE);
+            if (action.equals("status")) outputInput.fill("", "");
+        } else if (outputReady) {
             int wInt = values.optInt("width"), hInt = values.optInt("height");
             int stdW = values.optInt("standardWidth"), stdH = values.optInt("standardHeight");
             int oldW = values.optInt("resolutionOldWidth"), oldH = values.optInt("resolutionOldHeight");
@@ -894,16 +920,14 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         bannerRepair.setVisibility(result.optBoolean("repairAccess") ? View.VISIBLE : View.GONE);
-        bannerLegacy.setVisibility(result.optBoolean("legacy") ? View.VISIBLE : View.GONE);
 
         String info = switch (action) {
             case "apply" -> getString(result.optBoolean("changed")
                     ? R.string.msg_scene_applied : R.string.msg_scene_unchanged);
             case "restore", "defaults" -> getString(R.string.msg_scene_restored);
-            case "applyOutput" -> getString(values != null && values.optBoolean("changed")
+            case "applyOutput" -> getString(outputReady && values.optBoolean("changed")
                     ? R.string.msg_backbuffer_applied : R.string.msg_backbuffer_unchanged);
             case "restoreOutput" -> getString(R.string.msg_backbuffer_restored);
-            case "closeLegacy" -> getString(R.string.msg_legacy_closed);
             case "repairAccess" -> getString(R.string.msg_access_repaired);
             default -> "";
         };

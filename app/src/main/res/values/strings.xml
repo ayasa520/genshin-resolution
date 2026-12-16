@@ -33,8 +33,9 @@
     <string name="state_wh_px_format">%1$d × %2$d px</string>
 
     <string name="backbuffer_root_required">修改 Backbuffer Size 必须使用 Root 权限（ADB 模式仅可查看）</string>
-    <string name="backbuffer_adb_readonly">当前为 ADB 模式，仅可查看；修改 Backbuffer Size 必须使用 Root</string>
-    <string name="backbuffer_incremental">增量安装使用临时修改，重启设备或更新游戏后需重新应用</string>
+    <string name="backbuffer_adb_readonly">当前为 ADB 模式，仅可查看。修改 Backbuffer Size 必须使用 Root</string>
+    <string name="backbuffer_stale">现有挂载与当前原库不符。请退出游戏后重新应用，或点“恢复默认”解除挂载。</string>
+    <string name="backbuffer_incremental">增量安装使用临时挂载。更新游戏安装包前请先恢复默认，更新或重启设备后再应用。助手不会在后台更换挂载。</string>
     <string name="scene_adb_readonly">当前目录 ADB 仅可读取，写入需要 Root</string>
 
     <string name="details_scene_toggle">各设备组明细</string>
@@ -62,10 +63,8 @@
 
     <string name="banner_repair_text">游戏资源权限异常，可能导致无法加载。</string>
     <string name="banner_repair_action">修复权限</string>
-    <string name="banner_legacy_text">检测到旧版图形层与桌面设置。</string>
-    <string name="banner_legacy_action">恢复旧版设置</string>
-    <string name="banner_version_mismatch">当前游戏版本为 %1$s；本助手适用于 7.2.0，新版本可能失效。</string>
-    <string name="footer_version_notice">适用于原神 7.2.0，新版本可能失效</string>
+    <string name="banner_version_mismatch">当前游戏版本为 %1$s，本助手仅适配原神 7.3.0（ARM64）。</string>
+    <string name="footer_version_notice">仅适配原神 7.3.0（ARM64）</string>
 
     <string name="err_int_range">请输入 1 至 %1$d 之间的整数</string>
     <string name="err_pixel_overflow">像素总数须小于 2147483648</string>
@@ -84,7 +83,6 @@
     <string name="msg_backbuffer_applied">Backbuffer Size 已应用，重启原神后生效</string>
     <string name="msg_backbuffer_unchanged">Backbuffer Size 已是目标尺寸</string>
     <string name="msg_backbuffer_restored">Backbuffer Size 已恢复默认，重启原神后生效</string>
-    <string name="msg_legacy_closed">已恢复旧版图形层与桌面设置</string>
     <string name="msg_access_repaired">文件权限已修复，重启原神后生效</string>
     <string name="err_scene_read">未读取到 3D 渲染分辨率</string>
     <string name="err_backbuffer_read">未读取到 Backbuffer Size</string>
