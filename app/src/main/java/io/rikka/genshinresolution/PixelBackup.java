@@ -59,7 +59,7 @@ final class PixelBackup {
     // against a list of known game versions. Exclude just the editable tokens.
     private static final int DIGEST = 32;
 
-    private static byte[] identity(File file, long offset) throws Exception {
+    private static byte[] identity(File file, long offset, int length) throws Exception {
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
         try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
             hash.update(ByteBuffer.allocate(16).putLong(input.length()).putLong(offset).array());
@@ -70,15 +70,21 @@ final class PixelBackup {
                 hash.update(buf, 0, count);
                 left -= count;
             }
-            input.seek(offset + PerfTable.EDIT_BYTES);
+            input.seek(offset + length);
             for (int n; (n = input.read(buf)) > 0;) hash.update(buf, 0, n);
         }
         return hash.digest();
     }
 
+    static boolean isLegacy(FileDescriptor fd) throws ErrnoException {
+        return Os.fstat(fd).st_size == DIGEST + PerfTable.RESIZE_BYTES;
+    }
+
     static byte[] read(FileDescriptor fd, File asset, PerfTable table) throws Exception {
         long size = Os.fstat(fd).st_size;
-        if (size != DIGEST + PerfTable.EDIT_BYTES) return null;
+        // Version 1.1 backed up only the resolution sequences.
+        boolean legacy = size == DIGEST + PerfTable.RESIZE_BYTES;
+        if (!legacy && size != DIGEST + PerfTable.EDIT_BYTES) return null;
         byte[] bytes = new byte[(int) size];
         int pos = 0;
         while (pos < bytes.length) {
@@ -86,13 +92,17 @@ final class PixelBackup {
             if (n <= 0) throw new IOException("无法读取 3D 渲染分辨率备份");
             pos += n;
         }
-        if (!Arrays.equals(bytes, 0, DIGEST, identity(asset, table.offset), 0, DIGEST)) return null;
-        return Arrays.copyOfRange(bytes, DIGEST, bytes.length);
+        int skip = legacy ? PerfTable.RESIZE_OFFSET : 0;
+        byte[] hash = identity(asset, table.offset + skip, bytes.length - DIGEST);
+        if (!Arrays.equals(bytes, 0, DIGEST, hash, 0, DIGEST)) return null;
+        byte[] packet = table.packet();
+        System.arraycopy(bytes, DIGEST, packet, skip, bytes.length - DIGEST);
+        return packet;
     }
 
     static void store(FileDescriptor fd, File asset, PerfTable table) throws Exception {
         byte[] bytes = ByteBuffer.allocate(DIGEST + PerfTable.EDIT_BYTES)
-                .put(identity(asset, table.offset)).put(table.packet()).array();
+                .put(identity(asset, table.offset, PerfTable.EDIT_BYTES)).put(table.packet()).array();
         Os.ftruncate(fd, 0);
         int pos = 0;
         while (pos < bytes.length) {

@@ -34,9 +34,11 @@ final class PixelFiles {
 
     static final class State {
         final Set<String> sizes;
+        final Boolean fps120;
         final boolean canRestore, changed, isDefault, repairAccess;
         State(PerfTable table, boolean canRestore, boolean changed, boolean repairAccess) throws IOException {
             sizes = table.sizes();
+            fps120 = table.fps120;
             isDefault = table.isDefault();
             this.canRestore = canRestore;
             this.changed = changed;
@@ -102,7 +104,7 @@ final class PixelFiles {
         byte[] before = table.packet();
         // A freshly delivered default table supersedes any previous edit. The
         // server can even repack just these tokens, leaving the outer hash intact.
-        boolean stock = table.isDefault();
+        boolean stock = table.isDefault() && !Boolean.TRUE.equals(table.fps120);
         byte[] backup = stock ? null : PixelBackup.read(fd, asset, table);
         PerfTable saved = backup == null ? null : table.withPacket(backup);
         if (saved != null && !table.matchesOutsideTable(saved))
@@ -118,24 +120,30 @@ final class PixelFiles {
             return new State(table, saved != null, repair, false);
         }
         boolean restore = action.equals("restore");
-        boolean resetting = restore || action.equals("defaults");
         PerfTable result;
         if (restore) {
             if (saved == null) throw new IOException("当前游戏资源没有可恢复的修改");
             result = saved;
-        } else if (resetting) {
-            result = saved != null && saved.isDefault() ? saved : table.defaults(loadLayout(PerfTable.DEFAULT));
+        } else if (action.equals("defaults")) {
+            result = table.defaults(loadLayout(PerfTable.DEFAULT));
+        } else if (action.equals("enable120") || action.equals("disable120")) {
+            boolean enable = action.equals("enable120");
+            result = table.frameRate(enable, loadLayout(enable ? FrameRates.ENABLE : FrameRates.DISABLE));
         } else if (action.equals("apply")) {
             result = table.resize(width, height, loadLayout(PerfTable.RESIZE));
         } else {
             throw new IOException("未知的文件操作");
         }
+        // Keep the shared backup until the last independent option is reset.
+        boolean resetting = restore || (result.isDefault() && !Boolean.TRUE.equals(result.fps120));
+        if (resetting && !restore && saved != null && saved.isDefault() && saved.fps120 == result.fps120)
+            result = saved;
         byte[] after = result.packet();
         boolean changed = !Arrays.equals(before, after);
         if (changed || repair || resetting && hasOriginal) {
-            if (!resetting && changed && saved == null) {
-                PixelBackup.store(fd, asset, table);
-                saved = table;
+            if (!resetting && changed && (saved == null || PixelBackup.isLegacy(fd))) {
+                if (saved == null) saved = table;
+                PixelBackup.store(fd, asset, saved);
             }
             commit(table.offset, after, reference, resetting, hasOriginal);
         }

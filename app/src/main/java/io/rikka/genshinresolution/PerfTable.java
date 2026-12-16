@@ -13,7 +13,8 @@ import java.util.Set;
 final class PerfTable {
     static final String PATH = "AssetBundles/blocks/00/24230448.blk";
     static final String RESIZE = "android-perf-7.3.layout", DEFAULT = "android-perf-7.3-default.layout";
-    static final int EDIT_BYTES = 6619;
+    static final int EDIT_BYTES = FrameRates.REFERENCES_END - FrameRates.START;
+    static final int RESIZE_BYTES = 6619;
     private static final int BLOCK = 131072, DICTIONARY = 65535;
     private static final int BIAS = 0x4a596539, ROW = 0x8100af9d;
     // The first two lower grades are invariant, including after applying a custom size.
@@ -23,6 +24,7 @@ final class PerfTable {
     };
     // Start decoding at a complete token before the table, leaving the opaque prefix intact.
     private static final int HISTORY = 28113, EDIT_START = HISTORY + 33;
+    static final int RESIZE_OFFSET = EDIT_START - FrameRates.START;
     private static final int[] FOURTH = {1440, 0, 0, 0, 1620, 1520, 1620, 1520, 1620};
     private static final int[] DEFAULT_W = {1620, 1620, 1520, 1440, 1620, 1520, 1920, 1920, 1920};
     private static final int[] DEFAULT_H = {840, 840, 840, 720, 840, 840, 1080, 1080, 1080};
@@ -31,6 +33,7 @@ final class PerfTable {
             61534, 61871, 62355, 62502, 62702, 62895, 63199, 63512, 63790};
 
     final long offset;
+    final Boolean fps120;
     private final byte[] window;
     private final int[] raw;
     private final int first;
@@ -39,11 +42,11 @@ final class PerfTable {
         if (!file.isFile()) throw new IOException("未找到 7.3 游戏资源，请先在游戏中下载数据");
         try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
             long start = locate(input) - HISTORY;
-            if (start < 0 || start + EDIT_START + EDIT_BYTES > input.length()) throw formatError();
+            if (start < 0 || start + FrameRates.REFERENCES_END > input.length()) throw formatError();
             byte[] window = new byte[(int) Math.min(BLOCK, input.length() - start)];
             input.seek(start);
             input.readFully(window);
-            return new PerfTable(start + EDIT_START, window);
+            return new PerfTable(start + FrameRates.START, window);
         }
     }
 
@@ -73,11 +76,16 @@ final class PerfTable {
     }
 
     private PerfTable(long offset, byte[] window) throws IOException {
+        this(offset, window, 0, false);
+    }
+
+    private PerfTable(long offset, byte[] window, int relocateUntil, boolean enable) throws IOException {
         this.offset = offset;
         this.window = window;
-        Decoded decoded = decode(window);
+        Decoded decoded = decode(window, relocateUntil, enable);
         raw = decoded.values;
         first = decoded.first;
+        fps120 = FrameRates.detect(raw, first - FrameRates.BEFORE_FIRST);
         for (int i = 0; i < ROWS.length; i++) {
             int fourth = FOURTH[i % FOURTH.length];
             int at = first + ROWS[i];
@@ -99,13 +107,13 @@ final class PerfTable {
     }
 
     byte[] packet() {
-        return Arrays.copyOfRange(window, EDIT_START, EDIT_START + EDIT_BYTES);
+        return Arrays.copyOfRange(window, FrameRates.START, FrameRates.REFERENCES_END);
     }
 
     PerfTable withPacket(byte[] bytes) throws IOException {
         if (bytes.length != EDIT_BYTES) throw formatError();
         byte[] copy = window.clone();
-        System.arraycopy(bytes, 0, copy, EDIT_START, EDIT_BYTES);
+        System.arraycopy(bytes, 0, copy, FrameRates.START, EDIT_BYTES);
         return new PerfTable(offset, copy);
     }
 
@@ -113,7 +121,7 @@ final class PerfTable {
         return new IOException("游戏资源与支持的 7.3 分辨率表不匹配");
     }
 
-    private static int word(int[] data, int at) {
+    static int word(int[] data, int at) {
         return data[at] | data[at + 1] << 8 | data[at + 2] << 16 | data[at + 3] << 24;
     }
 
@@ -148,13 +156,19 @@ final class PerfTable {
 
     boolean matchesOutsideTable(PerfTable other) {
         if (offset != other.offset || first != other.first || raw.length != other.raw.length) return false;
+        int[] expected = raw;
+        if (fps120 != other.fps120) {
+            if (fps120 == null || other.fps120 == null) return false;
+            expected = raw.clone();
+            FrameRates.change(expected, first - FrameRates.BEFORE_FIRST, other.fps120);
+        }
         int previous = 0;
         for (int row : ROWS) {
             int at = first + row;
-            if (!Arrays.equals(raw, previous, at, other.raw, previous, at)) return false;
+            if (!Arrays.equals(expected, previous, at, other.raw, previous, at)) return false;
             previous = at + 16;
         }
-        return Arrays.equals(raw, previous, raw.length, other.raw, previous, raw.length);
+        return Arrays.equals(expected, previous, raw.length, other.raw, previous, raw.length);
     }
 
     PerfTable resize(int width, int height, byte[] layout) throws IOException {
@@ -173,11 +187,38 @@ final class PerfTable {
             putPixels(result, at + 12, heights[group]);
         }
         if (Arrays.equals(result, raw)) return this;
+        byte[] copy = window.clone();
+        encode(layout, result, copy, EDIT_START, RESIZE_BYTES, first - 18, first + 30525);
+        // The resolution layouts reference the stock frame-rate table.
+        int relocateUntil = Boolean.TRUE.equals(fps120) ? EDIT_START + RESIZE_BYTES : 0;
+        return verified(copy, result, relocateUntil, true);
+    }
+
+    PerfTable frameRate(boolean enable, byte[] layout) throws IOException {
+        if (fps120 == null) throw new IOException("未识别当前帧率表，未写入游戏文件");
+        if (enable == fps120) return this;
+        int[] result = raw.clone();
+        int start = first - FrameRates.BEFORE_FIRST;
+        FrameRates.change(result, start, enable);
+        byte[] copy = window.clone();
+        encode(layout, result, copy, FrameRates.START, FrameRates.END - FrameRates.START,
+                start + 67, start + 9755);
+        return verified(copy, result, FrameRates.REFERENCES_END, enable);
+    }
+
+    private PerfTable verified(byte[] copy, int[] result, int relocateUntil, boolean enable) throws IOException {
+        PerfTable edited = new PerfTable(offset, copy, relocateUntil, enable);
+        if (!Arrays.equals(result, edited.raw))
+            throw new IOException("当前资源的压缩布局与已支持的配置不同，未写入游戏文件");
+        return edited;
+    }
+
+    private static void encode(byte[] layout, int[] result, byte[] out, int start, int length,
+                               int decoded, int expectedEnd) throws IOException {
         // The layout carries commands only. Leave the installed tail in place, even
         // when a hot update changes its length and the final LZ4 match.
-        byte[] out = new byte[EDIT_BYTES];
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(layout))) {
-            int encoded = 0, decoded = first - 18;
+            int encoded = start;
             while (in.available() > 0) {
                 int token = in.readUnsignedByte();
                 out[encoded++] = (byte) token;
@@ -200,12 +241,8 @@ final class PerfTable {
                 }
                 decoded += match;
             }
-            if (encoded != EDIT_BYTES || decoded != first + 30525) throw formatError();
+            if (encoded != start + length || decoded != expectedEnd) throw formatError();
         } catch (IndexOutOfBoundsException badLayout) { throw formatError(); }
-        PerfTable edited = withPacket(out);
-        if (!Arrays.equals(result, edited.raw))
-            throw new IOException("当前资源的压缩布局与已支持的配置不同，未写入游戏文件");
-        return edited;
     }
 
     private static void putPixels(int[] values, int at, int pixels) {
@@ -215,7 +252,7 @@ final class PerfTable {
 
     private record Decoded(int[] values, int first) {}
 
-    private static Decoded decode(byte[] encoded) throws IOException {
+    private static Decoded decode(byte[] encoded, int relocateUntil, boolean enable) throws IOException {
         // Distinct negative values stand for all possible references into the
         // unparsed prefix. Re-encoding must preserve every such reference.
         int[] out = new int[DICTIONARY + BLOCK];
@@ -224,10 +261,10 @@ final class PerfTable {
         boolean boundary = false;
         try {
             while (pos < encoded.length) {
-                if ((pos > EDIT_START && first < 0) || (pos > EDIT_START + EDIT_BYTES && !boundary))
+                if ((pos > EDIT_START && first < 0) || (pos > EDIT_START + RESIZE_BYTES && !boundary))
                     throw formatError();
                 if (pos == EDIT_START) first = end + 18;
-                if (pos == EDIT_START + EDIT_BYTES) boundary = first > 0 && end == first + 30525;
+                if (pos == EDIT_START + RESIZE_BYTES) boundary = first > 0 && end == first + 30525;
                 int token = encoded[pos++] & 255;
                 int literals = token >>> 4;
                 if (literals == 15) {
@@ -243,6 +280,13 @@ final class PerfTable {
                 }
                 int distance = (encoded[pos++] & 255) | (encoded[pos++] & 255) << 8;
                 if (distance == 0) throw formatError();
+                if (first >= 0 && pos <= relocateUntil) {
+                    int source = end - distance - (first - FrameRates.BEFORE_FIRST);
+                    distance += FrameRates.shift(source, enable);
+                    if (distance <= 0 || distance > DICTIONARY) throw formatError();
+                    encoded[pos - 2] = (byte) distance;
+                    encoded[pos - 1] = (byte) (distance >>> 8);
+                }
                 lowest = Math.min(lowest, end - distance);
                 int length = (token & 15) + 4;
                 if (length == 19) {

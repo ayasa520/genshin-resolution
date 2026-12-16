@@ -90,19 +90,20 @@ def top_offsets(raw):
 
 def longest_matches(values, start):
     # Use 16-bit symbols so arbitrary width/height bytes can never match constants.
+    size = len(values)
     buf = array("h", values).tobytes()
     previous = defaultdict(list)
-    lengths, distances = [0] * BLOCK, [0] * BLOCK
+    lengths, distances = [0] * size, [0] * size
     # LZ4 requires a final literal run of at least five bytes, and matches
     # cannot start in the final eleven bytes of a block.
-    for p in range(BLOCK - 11):
+    for p in range(size - 11):
         candidates = previous[buf[2 * p:2 * p + 8]]
         if p >= start:
             best, distance = lengths[p - 1] - 1, distances[p - 1]
             if best < 4:
                 best = distance = 0
             for q in reversed(candidates):
-                if p - q > 65535 or p + best == BLOCK - 5:
+                if p - q > 65535 or p + best == size - 5:
                     break
                 if values[p + best] != values[q + best]:
                     continue
@@ -110,7 +111,7 @@ def longest_matches(values, start):
                     continue
                 distance = p - q
                 best = max(best, 4)
-                while p + best < BLOCK - 5 and values[p + best] == values[q + best]:
+                while p + best < size - 5 and values[p + best] == values[q + best]:
                     best += 1
             lengths[p], distances[p] = best, distance
         candidates.append(p)
@@ -123,13 +124,14 @@ def extra(n):
 
 
 def plan(values, start):
+    size = len(values)
     lengths, distances = longest_matches(values, start)
-    cost = [float("inf")] * (BLOCK + 1)
-    literal_end, matches = [0] * BLOCK, [0] * BLOCK
+    cost = [float("inf")] * (size + 1)
+    literal_end, matches = [0] * size, [0] * size
     # Dynamic programming from the end. Keep only non-dominated next match
     # starts. A later start with a higher cost can never beat an earlier one.
-    candidates = [(BLOCK, BLOCK + 1)]
-    for p in range(BLOCK - 5, start - 1, -1):
+    candidates = [(size, size + 1)]
+    for p in range(size - 5, start - 1, -1):
         if lengths[p] >= 4:
             # All lengths in one range have the same extension cost.
             best = float("inf")
@@ -154,6 +156,7 @@ def plan(values, start):
 
 
 def fit(values, commands, packet_size, first_row):
+    size = len(values)
     start = max(i for i, n in enumerate(values) if n < 0) + 1
     costs, ends, distances, matches = plan(values, start)
     for index in range(len(commands) - 1, -1, -1):
@@ -165,10 +168,10 @@ def fit(values, commands, packet_size, first_row):
             continue
         result = []
         p = decoded
-        while p < BLOCK:
+        while p < size:
             k = ends[p]
-            if k == BLOCK:
-                result.append((BLOCK - p, 0, 0))
+            if k == size:
+                result.append((size - p, 0, 0))
                 break
             result.append((k - p, distances[k], matches[k]))
             p = k + matches[k]
@@ -191,7 +194,7 @@ def fit(values, commands, packet_size, first_row):
     raise ValueError("No exact-length LZ4 layout for this block")
 
 
-def encode(decoded, commands, values, tail):
+def encode(decoded, commands, values, tail, encoded_bytes=EDIT_BYTES, decoded_bytes=18 + 30525):
     """Serialize tokens and replay all references against the symbolic block."""
     def extension(n):
         if n < 15:
@@ -203,7 +206,7 @@ def encode(decoded, commands, values, tail):
     output = values[:decoded]
     literals = 0
     for count, distance, match in commands:
-        if len(output) == decoded + 18 + 30525:
+        if len(output) == decoded + decoded_bytes:
             break
         buf.append((min(count, 15) << 4) | (min(match - 4, 15) if match else 0))
         buf.extend(extension(count))
@@ -214,10 +217,9 @@ def encode(decoded, commands, values, tail):
             buf.extend(extension(match - 4))
             for _ in range(match):
                 output.append(output[-distance])
-    if len(buf) + literals != EDIT_BYTES or len(output) != decoded + 18 + 30525:
+    if len(buf) + literals != encoded_bytes or len(output) != decoded + decoded_bytes:
         raise ValueError("No matching boundary for the editable LZ4 sequences")
-    # Replay the *installed* suffix. Its references must reproduce the second
-    # copy of all nine rows without turning any variable into a fixed literal.
+    # Replay the suffix and verify the second copy, including symbolic dimensions.
     for expected, (literal_bytes, distance, match) in tail:
         if len(output) != expected:
             raise ValueError("Wrong decoded length at the preserved suffix")
@@ -227,6 +229,55 @@ def encode(decoded, commands, values, tail):
     if output != values:
         raise ValueError("LZ4 layout failed symbolic replay")
     return bytes(buf)
+
+
+def frame_layouts(raw, commands, first):
+    """Add the Android menu entry while preserving the size of both conditional profiles."""
+    start, end = 24033, 28014
+    at = first - 10172
+    profile = bytes(raw[at:at + 282])
+    second = at + 61534
+    if profile != bytes(raw[second:second + 282]) or profile[262:266] != bytes.fromhex("ca27770e"):
+        raise ValueError("Unexpected targetFrameRate profiles")
+    # Replace enable45Frame in the two dictionaries with shorter keys. The new
+    # weight, label and target use the same encoding as the iOS 120 FPS entry.
+    h = bytes.fromhex
+    enabled = (profile[:84] + h("8692 e6d61d59") + profile[99:133]
+               + h("6b") + profile[134:153] + h("ce8fd407")
+               + h("de") + profile[154:173] + h("f4103a2184")
+               + profile[173:213] + h("6949 c4d3720c7b53251795") + profile[228:262]
+               + h("cb") + profile[263:282] + h("c76c0986"))
+    values = raw.copy()
+    for pos in (at, second):
+        values[pos:pos + len(profile)] = enabled
+
+    # End at a common token boundary. Fit through the last literal run, then
+    # attach the original match so the following token remains in place.
+    index = next(i for i, (p, _, _) in enumerate(commands) if p >= end)
+    _, q, (count, distance, match) = commands[index - 1]
+    offset, decoded, edited, defaults = fit(values[:q + count], commands[:index],
+                                            end - 2 - extra(match - 4), at + 84)
+    if (offset, decoded, commands[index][:2]) != (start, at + 67, (end, at + 9755)):
+        raise ValueError("Unexpected frame-rate LZ4 boundaries")
+    edited[-1] = (edited[-1][0], distance, match)
+
+    def layout(stream, data):
+        tail = []
+        for p, q, (n, d, m) in commands[index:]:
+            # Later matches still need to copy the same original bytes.
+            source = q + n - d
+            if m and data[source:source + m] != data[q + n:q + n + m]:
+                if not EDIT_START <= p < 35747:
+                    raise ValueError("Unexpected reference to the frame-rate table")
+                for shift in (4, 5, 9):
+                    if data[source - shift:source - shift + m] == data[q + n:q + n + m]:
+                        d += shift
+                        break
+            tail.append((q, (raw[q:q + n], d, m)))
+        return encode(decoded, stream, data, tail, end - start, commands[index][1] - decoded)
+
+    return {"android-fps-7.3.layout": layout(edited, values),
+            "android-fps-7.3-default.layout": layout(defaults, raw)}
 
 
 def layouts(source):
@@ -251,6 +302,7 @@ def layouts(source):
     return {
         name + ".layout": encode(decoded, edited, symbols, tail),
         name + "-default.layout": encode(decoded, defaults, raw, tail),
+        **frame_layouts(raw, commands, rows[0]),
     }
 
 
@@ -268,7 +320,7 @@ def main():
             elif (ASSETS / name).read_bytes() != content:
                 raise ValueError(f"Different layout: {name}")
             print(name, sha256(content).hexdigest())
-    except (OSError, ValueError, IndexError, OverflowError, struct.error) as exc:
+    except (OSError, ValueError, IndexError, OverflowError, StopIteration, struct.error) as exc:
         parser.exit(1, f"{exc}\n")
 
 

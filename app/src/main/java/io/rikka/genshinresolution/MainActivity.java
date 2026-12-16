@@ -18,6 +18,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import androidx.activity.EdgeToEdge;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
@@ -33,6 +34,7 @@ import com.google.android.material.chip.ChipGroup;
 import com.google.android.material.color.DynamicColors;
 import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.progressindicator.LinearProgressIndicator;
 import com.google.android.material.snackbar.Snackbar;
 import com.google.android.material.textfield.TextInputEditText;
@@ -65,6 +67,8 @@ public final class MainActivity extends AppCompatActivity {
     private TextView textOutputLabel, textOutputValue, textGrade, textBannerVersion;
     private View bannerVersion, bannerRepair;
     private MaterialButton btnRead, btnRepair, btnOutputDiagnostics;
+    private MaterialSwitch switchFps120;
+    private Boolean fps120;
 
     private ViewGroup cardScene, cardBackbuffer;
     private TextView textSceneStatus, textSceneDetails, noticeSceneReadonly;
@@ -197,6 +201,7 @@ public final class MainActivity extends AppCompatActivity {
         btnRepair = findViewById(R.id.btn_repair);
 
         cardScene = findViewById(R.id.card_scene);
+        switchFps120 = findViewById(R.id.switch_fps_120);
         textSceneStatus = findViewById(R.id.text_scene_status);
         noticeSceneReadonly = findViewById(R.id.notice_scene_readonly);
         btnSceneDetailsToggle = findViewById(R.id.btn_scene_details_toggle);
@@ -284,6 +289,21 @@ public final class MainActivity extends AppCompatActivity {
         btnRead.setOnClickListener(v -> run("status"));
         btnRepair.setOnClickListener(v -> run("repairAccess"));
         btnOutputDiagnostics.setOnClickListener(v -> openOutputDiagnostics());
+        switchFps120.setOnCheckedChangeListener((button, checked) -> {
+            // Only a successful read or write changes the displayed state.
+            if (checked == Boolean.TRUE.equals(fps120)) return;
+            button.setChecked(!checked);
+            if (checked) {
+                run("enable120");
+            } else {
+                new MaterialAlertDialogBuilder(this)
+                        .setTitle(R.string.fps_120_title)
+                        .setMessage(R.string.fps_120_disable_hint)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.fps_120_disable, (dialog, which) -> run("disable120"))
+                        .show();
+            }
+        });
 
         btnSceneDetailsToggle.setOnClickListener(v -> {
             sceneDetailsExpanded = !sceneDetailsExpanded;
@@ -423,6 +443,7 @@ public final class MainActivity extends AppCompatActivity {
     private void select(int index) {
         pkg = index < 0 ? "" : games.get(index);
         sceneReady = outputReady = sceneDefault = outputDefault = false;
+        fps120 = null;
         sceneReadOnly = shellReadOnly = outputIncremental = false;
 
         chipGame.setText(index < 0 ? getString(R.string.game_not_found) : labels.get(index));
@@ -496,6 +517,8 @@ public final class MainActivity extends AppCompatActivity {
         chipGame.setClickable(!busy && !permissionPending && games.size() > 1);
         btnRead.setEnabled(!busy && !permissionPending && !pkg.isEmpty());
         sceneInput.enable(sceneReady, !sceneReadOnly, !sceneDefault);
+        switchFps120.setChecked(Boolean.TRUE.equals(fps120));
+        switchFps120.setEnabled(!busy && !permissionPending && sceneReady && !sceneReadOnly && fps120 != null);
         outputInput.enable(outputReady, !shellReadOnly, !outputDefault);
         btnRepair.setEnabled(!busy);
         OutputDiagnosticsSession.State diagnostic = diagnostics.current();
@@ -696,6 +719,7 @@ public final class MainActivity extends AppCompatActivity {
                     busy = false;
                     if (action.equals("status")) {
                         sceneReady = outputReady = false;
+                        fps120 = null;
                         sceneReadOnly = shellReadOnly = outputIncremental = false;
                         setStatusText(textSceneStatus, getString(R.string.state_unread), false, false);
                         setStatusText(textBackbufferStatus, getString(R.string.state_unread), false, false);
@@ -812,6 +836,9 @@ public final class MainActivity extends AppCompatActivity {
         JSONArray sizes = result.optJSONArray("sizes");
         sceneReady = sizes != null && sizes.length() > 0;
         sceneDefault = result.optBoolean("default");
+        fps120 = result.has("fps120") ? result.optBoolean("fps120") : null;
+        if (action.equals("enable120") && Boolean.TRUE.equals(fps120))
+            Toast.makeText(this, R.string.fps_120_enabled, Toast.LENGTH_LONG).show();
 
         if (sceneReady) {
             List<String> rows = new ArrayList<>();

@@ -38,6 +38,10 @@
     <string name="grade_auto">渲染精度 · 随整体画质</string>
     <string name="grade_level">渲染精度 · 第 %1$d 档</string>
 
+    <string name="fps_120_title">强制开启120帧选项</string>
+    <string name="fps_120_enabled">请在游戏内手动切换至 120 帧</string>
+    <string name="fps_120_disable_hint">请先在游戏内切换至 60 帧或更低档位，再退出游戏并关闭此选项。</string>
+    <string name="fps_120_disable">关闭选项</string>
     <string name="scene_title">3D 渲染分辨率</string>
     <string name="backbuffer_title">输出分辨率（Backbuffer）</string>
     <string name="state_unread">未读取</string>

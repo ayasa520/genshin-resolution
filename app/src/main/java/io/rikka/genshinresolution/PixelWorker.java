@@ -18,13 +18,13 @@ public final class PixelWorker {
         if (uid != 0 && !shell) throw new IOException("需要 Root 或 Shizuku 授权");
         if (!GradeWorker.GAMES.contains(pkg) || !user.matches("[0-9]+")) throw new IOException("无效的游戏或用户");
         if (!Arrays.asList("status", "apply", "defaults", "restore", "applyOutput", "restoreOutput",
-                "repairAccess", OutputDiagnostics.ACTION).contains(action)) throw new IOException("未知操作");
+                "enable120", "disable120", "repairAccess", OutputDiagnostics.ACTION).contains(action)) throw new IOException("未知操作");
         boolean outputAction = action.equals("applyOutput") || action.equals("restoreOutput");
         boolean diagnostic = OutputDiagnostics.ACTION.equals(action);
         if (shell && (outputAction || action.equals("repairAccess")))
             throw new IOException("此操作需要 Root 或以 Root 启动的 Shizuku");
         if (!diagnostic && !action.equals("status") && !UnityOutput.processIds(pkg).isEmpty())
-            throw new IOException("请先退出原神，再修改或恢复分辨率");
+            throw new IOException("请先退出原神，再修改或恢复设置");
         JSONObject result = new JSONObject().put("uid", uid);
         int gameUid = -1;
         String packages = GradeWorker.command("pm", "list", "packages", "--user", user, "-U", pkg);
@@ -79,7 +79,7 @@ public final class PixelWorker {
             PixelFiles.State state = new PixelFiles(media, gameUid).run(action, width, height, fd, lockBackup);
             result.put("sizes", new JSONArray(state.sizes)).put("default", state.isDefault)
                     .put("restore", state.canRestore).put("changed", state.changed)
-                    .put("repairAccess", state.repairAccess)
+                    .put("fps120", state.fps120).put("repairAccess", state.repairAccess)
                     .put("sceneWritable", !shell || new File(media, PerfTable.PATH).getParentFile().canWrite());
         }
     }
